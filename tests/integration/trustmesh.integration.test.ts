@@ -603,4 +603,46 @@ describe('TrustMesh PostgreSQL integration tests', () => {
     expect(res.body.run.finalReport.aiCommentary).toBeNull();
     expect(res.body.run.finalReport.aiCommentaryMode).toBe('rejected_fallback');
   });
+
+  it('P1.1 planner regression: population & profit-margin questions halt with 0 report/reputation while "Return net sales by region" resolves regional_net_revenue', async () => {
+    const agent = request.agent(app);
+    const wsBefore = (await agent.get('/api/workspace')).body as WorkspaceState;
+    const novaRepBefore = wsBefore.agents.find((a) => a.handle === 'analyst-nova')!.reputation;
+
+    for (const q of [
+      'What is the population of each region?',
+      'Which region had the highest profit margin?',
+      'Show customer demographics by region',
+      'What are the inventory levels by region?',
+      'Compare employee performance by region',
+    ]) {
+      const badRes = await agent.post('/api/runs').send({
+        scenarioType: 'verified_report',
+        selectedGoal: 'auto',
+        goalText: q,
+      });
+      expect(badRes.status).toBe(201);
+      expect(badRes.body.run.status).toBe('stopped');
+      expect(badRes.body.run.plan.supported).toBe(false);
+      expect(badRes.body.run.plan.planType).toBeNull();
+      expect(badRes.body.run.finalReport).toBeNull();
+      expect(badRes.body.run.handoffs).toHaveLength(0);
+    }
+
+    // Zero reputation rewards from unsupported questions
+    const wsMid = (await agent.get('/api/workspace')).body as WorkspaceState;
+    expect(wsMid.agents.find((a) => a.handle === 'analyst-nova')!.reputation).toBe(novaRepBefore);
+
+    // Imperative "Return net sales by region" must resolve to regional_net_revenue (NOT refund_impact_by_region)
+    const revRes = await agent.post('/api/runs').send({
+      scenarioType: 'verified_report',
+      selectedGoal: 'auto',
+      goalText: 'Return net sales by region',
+    });
+    expect(revRes.status).toBe(201);
+    expect(revRes.body.run.status).toBe('verified');
+    expect(revRes.body.run.plan.planType).toBe('regional_net_revenue');
+    expect(revRes.body.run.finalReport.planType).toBe('regional_net_revenue');
+    expect(revRes.body.run.finalReport.netRevenueCents).toBe(10500);
+  });
 });

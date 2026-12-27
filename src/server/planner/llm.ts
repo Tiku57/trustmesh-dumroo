@@ -59,12 +59,17 @@ const PLAN_LABELS: Record<PlanType, { metricLabel: string; interpretedGoal: stri
   },
 };
 
-const REFUND_INTENT_RE =
-  /\b(refund|refunds|refunded|return|returns|chargeback|chargebacks|refund\s+rate|refund\s+impact)\b/i;
-const REVENUE_INTENT_RE =
-  /\b(revenue|sales|net|gross|top\s+region|best\s+region|leading\s+region|region|regions|regional|orders|ledger|totals|earnings|income|performance|report)\b/i;
-const UNSUPPORTED_DOMAIN_RE =
-  /\b(stock\s+price|crypto|bitcoin|weather|poem|haiku|joke|payroll|salary|salaries|tax|taxes|forecast|predict|next\s+quarter|q4\s+forecast|churn|customer\s+email|password|sql\s+injection)\b/i;
+const LEADING_COMMAND_VERB_RE =
+  /^(?:please\s+)?(?:return|show|give(?:\s+me)?|list|output|print|display|report|compute|calculate|find|get|tell\s+me|what\s+(?:is|are)|which)\b[\s:,-]*/i;
+
+const REFUND_METRIC_RE =
+  /\b(?:refund|refunds|refunded|refund\s+rate|refund\s+rates|refund\s+impact|refund\s+total|refund\s+totals|refund\s+share|refund\s+percentage|chargeback|chargebacks|product\s+returns?|order\s+returns?|customer\s+returns?|returned\s+orders?|return\s+rates?)\b/i;
+
+const REVENUE_METRIC_RE =
+  /\b(?:net\s+revenue|gross\s+revenue|sales\s+revenue|total\s+revenue|regional\s+revenue|revenue|net\s+sales|gross\s+sales|total\s+sales|regional\s+sales|sales\s+totals?|sales\s+by\s+region|sales\s+breakdown|order\s+revenue|sales)\b/i;
+
+const UNSUPPORTED_METRIC_RE =
+  /\b(?:population|populations|demographic|demographics|census|profit\s+margin|profit\s+margins|margins?|profit|profits|profitability|cost|costs|cogs|expense|expenses|ebitda|roi|inventory|stock\s+level|stock\s+levels|stock\s+price|stock\s+prices|warehouse|sku|skus|supply\s+chain|employee|employees|staff|headcount|payroll|salary|salaries|hr|hiring|attrition|tax|taxes|forecast|forecasts|forecasting|predict|prediction|predictions|project|projection|next\s+quarter|q[1-4]\s+forecast|churn|retention|ltv|cac|conversion\s+rate|traffic|clicks|crypto|bitcoin|weather|poem|haiku|joke|password|sql\s+injection)\b/i;
 
 export function classifyGoalIntentDeterministically(goalText: string): {
   supported: boolean;
@@ -83,53 +88,50 @@ export function classifyGoalIntentDeterministically(goalText: string): {
     };
   }
 
-  const hasRefund = REFUND_INTENT_RE.test(trimmed);
-  const hasRevenue = REVENUE_INTENT_RE.test(trimmed);
-  const hasUnsupportedDomain = UNSUPPORTED_DOMAIN_RE.test(trimmed);
+  // Strip leading imperative command verbs (e.g., "Return net sales by region") so command
+  // phrasing like "return" is never misclassified as product returns/refunds.
+  const metricClause = trimmed.replace(LEADING_COMMAND_VERB_RE, '').trim();
 
-  // Reject out-of-scope questions honestly rather than silently running an unrelated default report
-  if (hasUnsupportedDomain && !hasRefund && !hasRevenue) {
+  // Reject any request asking for metrics or attributes not present in the synthetic sales ledger
+  // (e.g., population, profit margin/costs, demographics, inventory, employee metrics, forecasts).
+  const unsupportedMatch = trimmed.match(UNSUPPORTED_METRIC_RE);
+  if (unsupportedMatch) {
+    const requested = unsupportedMatch[0].toLowerCase();
     return {
       supported: false,
       planType: null,
-      interpretedGoal: `Out-of-scope request: "${trimmed.slice(0, 100)}"`,
-      unsupportedReason:
-        'Unsupported business question: TrustMesh only computes "regional_net_revenue" or "refund_impact_by_region" from the bundled synthetic sales ledger.',
+      interpretedGoal: `Unsupported metric requested ("${requested}"): "${trimmed.slice(0, 100)}"`,
+      unsupportedReason: `Unsupported business question: the synthetic sales ledger only contains order quantities, unit prices, regions, and refunds — it does not contain "${requested}" data. Supported plans are "regional_net_revenue" and "refund_impact_by_region".`,
     };
   }
 
-  if (hasUnsupportedDomain) {
-    return {
-      supported: false,
-      planType: null,
-      interpretedGoal: `Unsupported metric/forecast requested: "${trimmed.slice(0, 100)}"`,
-      unsupportedReason:
-        'Unsupported request: forecasting, external data, or non-ledger metrics are not supported. Supported plans are regional net revenue and regional refund impact.',
-    };
-  }
+  const hasRefundMetric = REFUND_METRIC_RE.test(metricClause);
+  const hasRevenueMetric = REVENUE_METRIC_RE.test(metricClause);
 
-  if (hasRefund) {
+  if (hasRefundMetric) {
     return {
       supported: true,
       planType: 'refund_impact_by_region',
-      interpretedGoal: `Interpreted refund-focused question: analyze regional refund impact, refund rates, and net vs gross revenue.`,
+      interpretedGoal:
+        'Interpreted refund-metric question: compute regional refund totals, refund rates, and net vs gross revenue.',
     };
   }
 
-  if (hasRevenue) {
+  if (hasRevenueMetric) {
     return {
       supported: true,
       planType: 'regional_net_revenue',
-      interpretedGoal: `Interpreted revenue-focused question: compute regional net revenue and identify the top-performing region.`,
+      interpretedGoal:
+        'Interpreted sales/revenue question: compute regional net revenue and identify the top-performing region.',
     };
   }
 
   return {
     supported: false,
     planType: null,
-    interpretedGoal: `Unrecognized goal: "${trimmed.slice(0, 100)}"`,
+    interpretedGoal: `Ambiguous or unsupported goal: "${trimmed.slice(0, 100)}"`,
     unsupportedReason:
-      'Unsupported business question: unable to map question to a supported ledger plan ("regional_net_revenue" or "refund_impact_by_region").',
+      'Unsupported business question: specify a supported ledger metric such as regional net revenue/sales ("regional_net_revenue") or regional refund totals/rates ("refund_impact_by_region").',
   };
 }
 
@@ -323,16 +325,22 @@ async function callServerLlm(prompt: string, signal: AbortSignal): Promise<strin
 
   const config = getConfig();
   if (config.geminiApiKey) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(config.geminiModel)}:generateContent?key=${encodeURIComponent(config.geminiApiKey)}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(config.geminiModel)}:generateContent`;
+    const isGemini25 = config.geminiModel.startsWith('gemini-2.5');
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': config.geminiApiKey,
+      },
       signal,
       body: JSON.stringify({
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         generationConfig: {
           temperature: 0,
+          maxOutputTokens: 256,
           responseMimeType: 'application/json',
+          ...(isGemini25 ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
         },
       }),
     });
@@ -361,6 +369,7 @@ async function callServerLlm(prompt: string, signal: AbortSignal): Promise<strin
       body: JSON.stringify({
         model: config.openaiModel,
         temperature: 0,
+        max_tokens: 256,
         response_format: { type: 'json_object' },
         messages: [
           { role: 'system', content: 'Return strict JSON matching the requested schema.' },
@@ -438,11 +447,11 @@ export async function planBusinessGoal(
   const provider = activeProviderLabel();
   try {
     const prompt = [
-      'You are the Steward planner for a synthetic regional sales ledger.',
+      'You are the Steward planner for a synthetic regional sales ledger containing ONLY: order_id, region, quantity, unit_price_cents, refund_cents.',
       'Only two plans are supported:',
-      '1) "regional_net_revenue": net revenue by region and top-performing region',
+      '1) "regional_net_revenue": net revenue or net/gross sales by region and top-performing region',
       '2) "refund_impact_by_region": regional refund totals, refund rates, and net vs gross revenue',
-      'If the question asks for something outside these two plans (e.g., forecasting, payroll, stock prices, unrelated topics), return supported=false.',
+      'If the question asks for any metric not in the ledger (e.g., population, profit margin, costs, demographics, inventory, employee performance, forecasts, unrelated topics), return supported=false.',
       'Return strict JSON:',
       '  Supported: {"supported": true, "planType": "regional_net_revenue" | "refund_impact_by_region", "interpretedGoal": "1 short sentence", "metricLabel": "3-8 word label"}',
       '  Unsupported: {"supported": false, "interpretedGoal": "1 short sentence", "unsupportedReason": "clear explanation"}',

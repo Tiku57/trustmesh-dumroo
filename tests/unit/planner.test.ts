@@ -33,17 +33,23 @@ describe('Business question planning consistency (P1.1 & P1.2)', () => {
     setPlannerTransportForTests(null);
   });
 
-  it('interprets revenue and refund questions accurately in auto mode', () => {
-    const rev = deterministicPlanFromGoal('Which region led net sales revenue?', 'auto');
-    expect(rev.supported).toBe(true);
-    expect(rev.planType).toBe('regional_net_revenue');
-    expect(rev.selectionSource).toBe('question_interpreted');
-
-    const ref = deterministicPlanFromGoal('Compare refund rates and refund impact by region', 'auto');
-    expect(ref.supported).toBe(true);
-    expect(ref.planType).toBe('refund_impact_by_region');
-    expect(ref.selectionSource).toBe('question_interpreted');
-  });
+  it.each([
+    ['Regional net sales', 'regional_net_revenue'],
+    ['Return net sales by region', 'regional_net_revenue'],
+    ['Which region has the highest regional net revenue?', 'regional_net_revenue'],
+    ['Which region led net sales revenue?', 'regional_net_revenue'],
+    ['Regional refund totals', 'refund_impact_by_region'],
+    ['Highest regional refund rate', 'refund_impact_by_region'],
+    ['Compare refund rates and refund impact by region', 'refund_impact_by_region'],
+  ] as const)(
+    'interprets supported question "%s" as %s in auto mode',
+    (question, expectedPlan) => {
+      const plan = deterministicPlanFromGoal(question, 'auto');
+      expect(plan.supported).toBe(true);
+      expect(plan.planType).toBe(expectedPlan);
+      expect(plan.selectionSource).toBe('question_interpreted');
+    }
+  );
 
   it('honors explicit dropdown plan selection and discloses conflicting wording', () => {
     const plan = deterministicPlanFromGoal(
@@ -56,22 +62,27 @@ describe('Business question planning consistency (P1.1 & P1.2)', () => {
     expect(plan.providerNote).toContain('overrode question wording');
   });
 
-  it('rejects unsupported business questions honestly instead of running a default report', () => {
-    for (const q of [
-      'Predict Q4 stock prices for tech companies',
-      'Write a short poem about cats',
-      'Calculate employee payroll taxes',
-      'hello world',
-    ]) {
-      const cls = classifyGoalIntentDeterministically(q);
-      expect(cls.supported).toBe(false);
-      expect(cls.planType).toBeNull();
-      expect(cls.unsupportedReason).toBeTruthy();
+  it.each([
+    'What is the population of each region?',
+    'Which region had the highest profit margin?',
+    'Show customer demographics by region',
+    'What are the inventory levels by region?',
+    'Compare employee performance by region',
+    'Show regional performance',
+    'Compare all regions',
+    'Predict Q4 stock prices for tech companies',
+    'Write a short poem about cats',
+    'Calculate employee payroll taxes',
+    'hello world',
+  ])('rejects unsupported or ambiguous question "%s" honestly', (question) => {
+    const cls = classifyGoalIntentDeterministically(question);
+    expect(cls.supported).toBe(false);
+    expect(cls.planType).toBeNull();
+    expect(cls.unsupportedReason).toBeTruthy();
 
-      const plan = deterministicPlanFromGoal(q, 'auto');
-      expect(plan.supported).toBe(false);
-      expect(plan.planType).toBeNull();
-    }
+    const plan = deterministicPlanFromGoal(question, 'auto');
+    expect(plan.supported).toBe(false);
+    expect(plan.planType).toBeNull();
   });
 
   it('uses live LLM structured plan when configured and falls back cleanly on errors', async () => {
