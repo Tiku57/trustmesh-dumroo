@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+
+# Environment & secrets (keep .env.example)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+
+# Build output
+dist/
+build/
+coverage/
+playwright-report/
+test-results/
+
+# Local data & scratch
+local-data/
+pgdata/
+*.sqlite
+*.db
+*.log
+tmp/
+.DS_Store
+
+# Private notes, resumes, personal screenshots, large local video captures
+*resume*
+*Resume*
+*CV*
+private-notes/
+*.private.*
+Screenshot*.png
+submission/*.mp4
