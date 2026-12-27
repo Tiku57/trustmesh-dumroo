@@ -15,7 +15,7 @@
 
 Open [https://trustmesh-dumroo.onrender.com](https://trustmesh-dumroo.onrender.com). Each visitor automatically receives an isolated synthetic sandbox backed by PostgreSQL (Neon, Singapore) via an HMAC-signed `HttpOnly` cookie — no login, setup, or API key required.
 
-1. Click **Run verified report** → **Steward Prime → Analyst Nova → Auditor Veritas** validate a 6-row synthetic sales ledger (excluding 1 duplicate and 1 invalid row), exchange Ed25519-signed handoffs, independently verify totals via PostgreSQL SQL aggregation (**$105.00 net revenue, top region North**), and earn `+5` reputation (`+0` if repeated identically).
+1. Click **Run verified report** → **Steward Prime → Analyst Nova → Auditor Veritas** validate a 6-row synthetic sales ledger (excluding 1 duplicate and 1 invalid row), interpret the synthetic business question into a validated plan (or reject unsupported questions honestly), exchange Ed25519-signed handoffs, independently reconcile **every displayed metric** (totals, counts, valid/excluded memberships, exact region set, regional gross/refunds/net/order counts/SQL-rounded refund %, top region, highest-refund region) via PostgreSQL SQL (**$105.00 net revenue, top region North**), render the verified financial summary deterministically, and earn `+5` reputation (`+0` if repeated identically on the same resolved plan).
 2. Change **Editable ORD-101 quantity** from `2` to `4` and click **Apply & run verified report** → Net revenue updates to **$135.00** and **East** overtakes **North** as top region.
 3. Click **Freeze** on **Analyst Nova**, then click **Run verified report** → Open **Why selected?** to see runtime discovery automatically substitute **Analyst Vega**. Unfreeze Nova afterward.
 4. Run all three live attacks individually (every scenario executes through the **exact same** handoff verifier, review validator, discovery engine, and SQL auditor — zero scenario-name branching):
@@ -95,7 +95,7 @@ Open `http://127.0.0.1:3000`. Health readiness is served at `GET /healthz`.
 ## Automated Tests
 
 ```bash
-# Typecheck + Lint + 34 Vitest tests (19 unit + 15 PostgreSQL integration) + Production Build
+# Typecheck + Lint + 48 Vitest tests (31 unit + 17 PostgreSQL integration) + Production Build
 TEST_DATABASE_URL=postgresql://localhost:5432/trustmesh_test npm run verify:all
 
 # Playwright browser end-to-end suite (local production build)
