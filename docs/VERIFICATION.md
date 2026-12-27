@@ -1,42 +1,51 @@
 # TrustMesh Verification Report
 
-- **Date / Time (IST):** 2026-12-27 21:25 IST
-- **Environment:** macOS arm64 · Node `v26.15.1` · npm `11.3.0` · PostgreSQL `16.16` (local Homebrew instance) · Google Chrome + Playwright `1.53`
-- **Database Tested:** `postgresql://localhost:5432/trustmesh_test` (Vitest) & `postgresql://localhost:5432/trustmesh` (Playwright E2E + production build)
+- **Date / Time (IST):** 2026-12-27 21:58 IST
+- **Local Environment:** macOS arm64 · Node `v26.15.1` · npm `11.3.0` · PostgreSQL `16.16` · Google Chrome + Playwright `1.53`
+- **Production Environment:** Render Free Web Service (`trustmesh-dumroo`, Singapore) + Neon Free PostgreSQL 18 (`ap-southeast-1`, Singapore, verified TLS `rejectUnauthorized: true`, connection pooling ON)
+- **Live Public URL:** `https://trustmesh-dumroo.onrender.com`
+- **Public GitHub Repo:** `https://github.com/Tiku57/trustmesh-dumroo` (`HTTP 200` signed out)
+- **Verified Code Commit:** `0ae8e8fffd5af2c06fd0a5c116cacdd27c34cc14` (`0ae8e8f`) — **GitHub Actions CI:** [`#52135826314`](https://github.com/Tiku57/trustmesh-dumroo/actions/runs/52135826314) (**success**)
 
-## Automated Verification Summary
+## Automated Test Results
 
-| Check | Command | Result |
+| Suite | Target | Result |
 | --- | --- | --- |
-| Typecheck (client + server) | `npm run typecheck` | **PASS** (0 errors) |
-| ESLint | `npm run lint` | **PASS** (0 errors, 0 warnings) |
-| Unit tests (identity, discovery, ledger math) | `npm run test:unit` | **PASS** (9/9 passed across 3 files) |
-| PostgreSQL integration tests | `npm run test:integration` | **PASS** (11/11 passed in 1 file) |
-| Production build (Vite + TypeScript server) | `npm run build` | **PASS** (`dist/client` + `dist/server`) |
-| Playwright browser E2E suite | `npm run test:e2e` | **PASS** (3/3 passed in 3.7s) |
+| `npm run typecheck` | Client + Server TypeScript | **PASS** (0 errors) |
+| `npm run lint` | ESLint across `src/` & `tests/` | **PASS** (0 errors, 0 warnings) |
+| `npm run test:unit` | `identity`, `discovery`, `ledger`, `scenarioEvaluator` | **PASS** (19 / 19 passed across 4 files) |
+| `npm run test:integration` | Isolated local `TEST_DATABASE_URL` (`trustmesh_test`) | **PASS** (15 / 15 passed in 1 file) |
+| `npm run build` | Vite client + TypeScript server | **PASS** |
+| `npm run test:e2e` (local) | Built production server (`127.0.0.1:3105`) | **PASS** (3 / 3 passed in 3.8s) |
+| `E2E_BASE_URL=https://trustmesh-dumroo.onrender.com npm run test:e2e` | Live Render + Neon HTTPS deployment | **PASS** (3 / 3 passed in 13.3s) |
+| GitHub Actions CI (`postgres:16-alpine`) | `0ae8e8f` on `main` | **PASS** ([Run `#52135826314`](https://github.com/Tiku57/trustmesh-dumroo/actions/runs/52135826314)) |
 
-## Verification Matrix (Actual Executed Cases)
+## Live Production Verification (`https://trustmesh-dumroo.onrender.com`)
 
-| Scenario / Requirement | Verified? | How Verified & Observed Outcome |
+| Production Check | Result | Observed Evidence |
 | --- | --- | --- |
-| Clean migrations & idempotent re-run | **PASS** | `npm run migrate` applied `001_init.sql`; subsequent boots logged `schema already up to date` with zero data loss. |
-| Exact synthetic fixture math (`$45 → $60`) | **PASS** | Vitest integration test ran `2 × $15 + 1 × $20 - $5` (+ duplicate + invalid row) → SQL & TS agreed on `$45.00`; changing qty `2 → 3` produced `$60.00` with 2 exclusions in both runs. |
-| Interactive UI edit & rerun (`$105 → $135`) | **PASS** | Playwright changed `ORD-101` qty `2 → 4`, clicked `Apply & run verified report` → net revenue `$135.00`, top region flipped `North → East`. |
-| Dynamic partner substitution on Freeze | **PASS** | Both Vitest and Playwright froze `Analyst Nova` → `Why selected? · analyst → analyst-vega` won discovery and completed verified report. |
-| Empty candidate pool stops safely | **PASS** | Vitest froze both `analyst-nova` and `analyst-vega` → run stopped safely (`status = 'stopped'`, `finalReport = null`, explicit explanation). |
-| Invalid signatures & tamper checks | **PASS** | Unit tests verified wrong key (`signature_invalid`), tampered payload (`artifact_digest_mismatch`), stale timestamp (`timestamp_stale`), frozen sender (`sender_frozen`), and missing permission (`permission_denied`). |
-| Impersonation live scenario | **PASS** | Vitest + Playwright: genuine control handoff passed; `impostor-shadow` claiming `analyst-nova` rejected with `0` victim penalty and `0` unattributed penalty. |
-| Transactional nonce replay & cursor deduplication | **PASS** | Integration test proved DB `UNIQUE(nonce)` blocks replay inserts and `/api/events?afterId=N` returns strictly ordered non-duplicate events. |
-| Fake reviews live scenario + valid control | **PASS** | Vitest + Playwright: 5 invalid attempts (missing receipt, stolen receipt, self-review, same-owner sybil, duplicate vote) rejected; 1 valid independent verifier control accepted with `+0` trust gain. |
-| Bad work + SQL rejection + penalty + replay + recovery | **PASS** | Vitest + Playwright: `analyst-mirage` won discovery under disclosed fixture, signed `$120` vs SQL expected `$105`, lost `-15` once (`52 → 37`), counterfactual replay flipped `#1` from `analyst-mirage` to `analyst-vega`, and honest recovery published `$105.00`. |
-| Stop run during deliberately pending work | **PASS** | Integration test blocked a custom `PlannerTransport`, persisted `stopRun`, then resolved the pending promise AFTER cancellation → `status = 'stopped'`, `0` handoffs, `0` reports, `0` reputation changes. |
-| Freeze active agent during checkpoint + unfreeze | **PASS** | Integration test paused via `stepMode`, froze `analyst-nova` (cancelling run), then unfroze → cancelled run remained permanently `stopped`. |
-| Browser refresh persistence | **PASS** | Playwright paused at checkpoint, clicked `Stop run`, reloaded page, and verified persisted `Run stopped by human control` card remained visible. |
-| Interrupted run recovery on server restart | **PASS** | Integration test set a run to `running`, called `recoverInterruptedRuns()` → transitioned cleanly to `interrupted`. |
-| Simultaneous judge session isolation | **PASS** | Vitest (`supertest.agent`) + Playwright (2 isolated browser contexts): cross-sandbox reads/freezes return `404`, and Judge A actions leave Judge B pristine. |
-| Model failure fallback | **PASS** | Integration test returned malformed JSON from `PlannerTransport` → explicitly labeled `Deterministic fallback`, completed verified report safely. |
-| Cold start & public Render URL | **LOCAL PASS / DEPLOY PENDING** | Local cold boot (`node dist/server/index.js` + migrations + `/healthz`) measured **190 ms** (`{"ok":true,"database":"ready","latencyMs":1}`). Public Render + Neon URL has **not yet been deployed** because Render/Neon/GitHub repo-creation credentials are not connected in this local shell. |
+| Opens without login & zero missing env errors | **PASS** | Warm load `1088 ms`; HTTP 200; `0` console errors, `0` uncaught page errors. |
+| `/healthz` DB readiness (verified TLS to Neon) | **PASS** | `{"ok":true,"database":"ready","latencyMs":2}` (`HTTP 200`, `0.51s` end-to-end RTT). |
+| All 9 agent profiles loaded (4 core + 5 attackers) | **PASS** | Verified 9 `[data-testid^="agent-card-"]` cards in live DOM. |
+| Three-agent report + quantity edit (`$105 → $135`) | **PASS** | Default verified `$105.00` (`North`); editing `ORD-101` `2 → 4` verified `$135.00` (`East`). |
+| Dynamic Freeze substitution (`Nova → Vega`) | **PASS** | Freezing Analyst Nova caused `Why selected? · analyst → analyst-vega` to win. |
+| Impersonation defense | **PASS** | Genuine control passed; spoof rejected with `(+0)` victim penalty. |
+| Fake reviews defense | **PASS** | `5 rejected, 1 valid control accepted (+0 trust gain)`. |
+| Bad work detection, penalty, replay & recovery | **PASS** | Caught `$120` vs `$105`, penalized `52 → 37 (-15)`, replay flipped `#1` to `analyst-vega`, recovery published `$105.00`. |
+| Authoritative human Freeze survival (P0.3) | **PASS** | Freezing `Mirage Analytics` blocked `Bad work` (`prerequisite not met`) and survived page reload (`Unfreeze Mirage Analytics` stayed visible). |
+| Step-through Stop + reload persistence | **PASS** | Paused at checkpoint, clicked `Stop run`, reloaded page — persisted stopped result card remained visible. |
+| Simultaneous browser session isolation | **PASS** | Two independent Playwright contexts on Render stayed 100% isolated. |
+| Live SSE delivery in production | **PASS** | `Live SSE` badge visible; 19 committed events streamed live without disconnect. |
+| Repeated execution consistency & anti-farming | **PASS** | Running `Run verified report` twice kept Analyst Nova at `Rep 60` (`+0` on identical repeat). |
+| Mobile viewport (`390×844`) | **PASS** | Zero horizontal overflow (`scrollWidth <= innerWidth + 2`). |
+| Initial build/deploy & cold start behavior | **MEASURED** | Render build + migration + boot succeeded in `29.1s`; local cold boot `190 ms`. Free Render services sleep after 15 idle minutes (~30–50s cold wake expected after idle sleep). |
 
-## Git Commit & Push Status
-- Base verified code commit: `493924b` (`main`); documentation & proposal commit follows immediately.
-- Pushing to `https://github.com/Tiku57/trustmesh-dumroo` requires creating the public repository under `Tiku57` (or authorizing GitHub CLI / token access).
+## Isolated Negative-Path & Audit Regression Tests (Local `TEST_DATABASE_URL`)
+
+- **P0.1 Impersonation integrity:** Unit tests cover passed defense, `DEFENSE FAILED` (accepted spoof or victim delta), and `inconclusive` (control failed); integration test verifies freezing victim yields `inconclusive`.
+- **P0.2 Fake reviews integrity:** Integration test verifies freezing `analyst-nova` targets `analyst-vega`'s real receipt; freezing both honest analysts yields honest `prerequisite failed`.
+- **P0.3 Authoritative freeze + P1.1 Scenario-scoped availability:** Integration test verifies freezing `analyst-mirage` is never undone by `Bad work` and persistent `analyst-vega` DB availability (`unavailable`) is never overwritten.
+- **P0.4 Bad work detection proof:** Unit + integration tests verify `DEFENSE FAILED` if unrejected, floor-clamped penalty reporting (`10 → 0 (-10, clamped at floor 0)`), partial outcome when recovery analysts are frozen, and `incomplete` (without fake `$0.00`) when auditor is frozen.
+- **P0.5 Safe test DB isolation:** Integration suite refuses to run without local `_test`-suffixed `TEST_DATABASE_URL` and blocks cloud hosts (`neon.tech`, `render.com`, etc.).
+- **Cooperative Stop + late dependency:** Pending `PlannerTransport` resolved *after* `stopRun` commits `0` reports, `0` handoffs, `0` score changes.
+- **Model failure fallback & boot recovery:** Malformed LLM JSON falls back visibly to `Deterministic fallback`; simulated `running` run recovers cleanly as `interrupted`.

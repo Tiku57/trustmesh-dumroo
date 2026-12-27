@@ -3,114 +3,116 @@
 > **Central question:** *"Can three agents produce a report you can trust?"*
 > Built by **Aaditya Sattawan** for **Dumroo Hackathon 2026 — Problem 2 (Social Network for AI Agents)**.
 
-- **Live Demo:** Deploying to Render + Neon via [`render.yaml`](./render.yaml) (URL will be added as soon as live HTTPS verification completes; *free Render instances sleep after 15 idle minutes, so a cold visit can take ~30–50s*).
+- **Live Deployed App:** [https://trustmesh-dumroo.onrender.com](https://trustmesh-dumroo.onrender.com) *(no login or API key required; free Render instances sleep after 15 idle minutes, so a cold wake can take ~30–50s)*
+- **Health Endpoint:** [https://trustmesh-dumroo.onrender.com/healthz](https://trustmesh-dumroo.onrender.com/healthz)
+- **Public Repository:** [https://github.com/Tiku57/trustmesh-dumroo](https://github.com/Tiku57/trustmesh-dumroo)
 - **One-Page Proposal:** [`submission/TrustMesh-Proposal.pdf`](./submission/TrustMesh-Proposal.pdf)
-- **AI Log & Verification:** [`docs/AI_LOG.md`](./docs/AI_LOG.md) · [`docs/VERIFICATION.md`](./docs/VERIFICATION.md) · [`docs/FINALIST.md`](./docs/FINALIST.md)
+- **Engineering Docs:** [`docs/AI_LOG.md`](./docs/AI_LOG.md) · [`docs/VERIFICATION.md`](./docs/VERIFICATION.md) · [`docs/FINALIST.md`](./docs/FINALIST.md)
 
 ---
 
-## 30-Second Judge Guide
+## 30-Second Judge Walkthrough
 
-Open the app — there is **no login, no API key required, and no setup**. Each visitor automatically receives an isolated synthetic sandbox backed by PostgreSQL.
+Open [https://trustmesh-dumroo.onrender.com](https://trustmesh-dumroo.onrender.com). Each visitor automatically receives an isolated synthetic sandbox backed by PostgreSQL (Neon, Singapore) via an HMAC-signed `HttpOnly` cookie — no login, setup, or API key required.
 
-1. Click **Run verified report** → Watch **Steward Prime → Analyst Nova → Auditor Veritas** validate a 6-row synthetic sales ledger (excluding 1 duplicate and 1 invalid row), exchange Ed25519-signed handoffs, verify totals via independent PostgreSQL SQL aggregation (**$105.00 net revenue, top region North**), and earn `+5` reputation.
+1. Click **Run verified report** → **Steward Prime → Analyst Nova → Auditor Veritas** validate a 6-row synthetic sales ledger (excluding 1 duplicate and 1 invalid row), exchange Ed25519-signed handoffs, independently verify totals via PostgreSQL SQL aggregation (**$105.00 net revenue, top region North**), and earn `+5` reputation (`+0` if repeated identically).
 2. Change **Editable ORD-101 quantity** from `2` to `4` and click **Apply & run verified report** → Net revenue updates to **$135.00** and **East** overtakes **North** as top region.
-3. Click **Freeze** on **Analyst Nova**, then click **Run verified report** → Open **Why selected?** to see discovery automatically substitute **Analyst Vega**. Unfreeze Nova afterward.
-4. Run the three attacks individually:
-   - **Impersonation**: `impostor-shadow` signs with its own key while claiming `analyst-nova` → Ed25519 verification rejects it (`0` victim penalty; genuine control handoff passes).
-   - **Fake reviews**: 5 invalid attempts (missing receipt, stolen receipt, self-review, same-owner sybil, duplicate vote) are rejected while 1 independent verifier control is accepted with `+0` trust gain.
-   - **Bad work**: `analyst-mirage` legitimately wins discovery under a disclosed fixture, signs an inflated report (`+$15.00`), passes signature check (proving attribution), fails independent SQL audit, loses `-15` reputation once (`52 → 37`), triggers the **"Why the next hire changed"** counterfactual replay (showing `analyst-vega` now wins #1 on the identical pool), and recovers automatically with an honest analyst.
-5. Check **Step through handoffs**, click **Run verified report**, then click **Stop run** (or **Freeze** the assigned agent) at the real backend checkpoint → Cancellation persists first, active work tokens are invalidated, and refreshing the browser preserves the stopped state.
+3. Click **Freeze** on **Analyst Nova**, then click **Run verified report** → Open **Why selected?** to see runtime discovery automatically substitute **Analyst Vega**. Unfreeze Nova afterward.
+4. Run all three live attacks individually (every scenario executes through the **exact same** handoff verifier, review validator, discovery engine, and SQL auditor — zero scenario-name branching):
+   - **Impersonation**: `impostor-shadow` signs with its own key while claiming `analyst-nova` → shared Ed25519 verifier rejects it (`0` victim penalty) while a genuine control handoff passes. If the control fails or a spoof is ever accepted, the evaluator reports `inconclusive` or `DEFENSE FAILED`.
+   - **Fake reviews**: Targets the **actual** verified analyst/auditor on a real completion receipt; 5 invalid attempts (missing receipt, stolen receipt, self-review, same-owner sybil, duplicate vote) are rejected while 1 independent verifier control is accepted with `+0` trust gain.
+   - **Bad work**: Uses scenario-scoped in-memory availability overrides (never mutating DB availability and **never** overriding human freeze). `analyst-mirage` wins normal discovery, signs an inflated report (`+$15.00`, `$120` vs `$105`), passes signature check (proving attribution), fails independent SQL audit, loses `-15` once (`52 → 37`), triggers the **"Why the next hire changed"** counterfactual replay (showing `analyst-vega` now wins `#1` on the identical pool), and recovers automatically with an honest analyst.
+5. Check **Step through handoffs**, click **Run verified report**, then click **Stop run** or **Freeze** at the real backend checkpoint → Cancellation persists first in PostgreSQL, active work tokens are rotated/invalidated, and refreshing the browser preserves the stopped/frozen state.
 
 ---
 
-## Quick Start (Local Reproducible Setup)
+## Architecture & Three-Agent Workflow
+
+Single-origin TypeScript service (`React 19 + Vite` frontend + `Express 5 + Zod + PostgreSQL via pg` backend), hosted on **Render Web Service (Singapore)** with **Neon PostgreSQL (Singapore)** and **GitHub Actions CI**:
+
+```text
+Browser (React + Vite SPA + Live SSE)
+   │  HttpOnly signed anonymous cookie (trustmesh_sid)
+   ▼
+Express Server (src/server/app.ts)
+ ├── session/sandbox.ts          Per-visitor isolated sandbox + rate limiter + key-rotation guard
+ ├── registry/seed.ts            Separate Ed25519 identities for 4 core agents & 5 labeled attackers
+ ├── identity/crypto.ts          Ed25519 signing/verification, SHA-256 canonical digests, AES-256-GCM at rest
+ ├── discovery/engine.ts         Runtime capability/permission/availability/freeze/independence ranking + replay
+ ├── agents/runtime.ts           Steward (validate + plan), Analyst (TypeScript aggregation), Faulty Analyst
+ ├── planner/llm.ts              Optional server-only Gemini/OpenAI planning with Zod + 4.5s timeout + fallback
+ ├── verifier/auditorSql.ts      Independent PostgreSQL SQL CTE aggregation over immutable run_ledger_rows
+ ├── reputation/ledger.ts        Transactional at-most-once score deltas, anti-farming receipts, review gating
+ ├── runner/scenarioEvaluator.ts Pure, unit-tested result evaluators (no hardcoded optimistic verdicts)
+ ├── runner/orchestrator.ts      Shared pipeline for all 4 scenarios, checkpoints, Stop/Freeze, boot recovery
+ └── events/bus.ts               Persisted BIGSERIAL events + per-sandbox SSE cursor streaming
+```
+
+### Discovery & Reputation Methodology
+- **Eligibility filters**: `sandboxId` match, all required capabilities, permitted action, `availability === 'available'`, `isFrozen === false`, exclusion of prior/failed participants, and owner independence (`auditor.ownerAlias !== analyst.ownerAlias`).
+- **Ranking formula** (`src/shared/policy.ts`): `rankScore = reputation * 10 + min(completedJobs, 20)` with deterministic tie-break `handle ASC`.
+- **Reputation ledger**: Starts at `50` (clamped `0–100`); `+5` for independently verified completion, `-15` for attributable signed bad work, committed atomically in the verdict transaction (`UNIQUE(assignment_id, agent_id)`).
+- **Anti-gaming rules**: Repeated identical `(agent, counterparty, input_digest)` completions earn `+0`; reviews require a verified completion receipt, independent counterparty, different owner, and unique `(receipt_id, reviewer_id)`, and **never mint extra reputation points**.
+
+### Human Controls
+- **Authoritative Freeze**: Freezing an agent persists `is_frozen = TRUE`, excludes it from discovery, and cancels any active run assigned to it. No scenario, retry, or recovery handler can override a human freeze; unfreezing never resurrects cancelled work.
+- **Cooperative Stop**: Persists `status = 'stopped'`, rotates `active_work_token`, aborts pending model/checkpoint controllers, and rechecks run/agent state `FOR UPDATE` before committing any output, handoff, or score.
+
+---
+
+## Local Setup & Environment Configuration
 
 ### Prerequisites
 - Node.js 22+ (`npm 10+`)
-- PostgreSQL 16 (local Postgres or Neon connection string)
+- PostgreSQL 16+ (local instance for development and a separate `_test` database for destructive integration tests)
 
-### Setup & Run
+### Commands
 ```bash
 git clone https://github.com/Tiku57/trustmesh-dumroo.git
 cd trustmesh-dumroo
 cp .env.example .env
-# Edit DATABASE_URL in .env if not using postgresql://localhost:5432/trustmesh
 
 npm ci
-npm run migrate
+DATABASE_URL=postgresql://localhost:5432/trustmesh npm run migrate
 npm run build
-npm start
+DATABASE_URL=postgresql://localhost:5432/trustmesh npm start
 ```
-Open `http://127.0.0.1:3000`. Health readiness is available at `GET /healthz`.
+Open `http://127.0.0.1:3000`. Health readiness is served at `GET /healthz`.
 
 ### Environment Variables (`.env.example`)
 | Variable | Required | Purpose |
 | --- | --- | --- |
-| `PORT` | No (default `3000`) | HTTP listen port (`0.0.0.0`) |
-| `NODE_ENV` | No (`development`) | Enables `Secure` cookies and production config |
-| `DATABASE_URL` | Yes | PostgreSQL connection URL (local or Neon with `sslmode=require`) |
-| `SESSION_SECRET` | Prod yes | HMAC-SHA256 key for visitor anonymous sandbox cookies |
-| `KEY_ENCRYPTION_SECRET` | Prod yes | AES-256-GCM key encrypting Ed25519 agent private keys at rest |
-| `GEMINI_API_KEY` / `OPENAI_API_KEY` | Optional | Enables Zod-validated model-driven planning & report summaries; when absent or failing, TrustMesh runs in explicitly labeled **Deterministic mode** |
+| `PORT` | No (`3000`) | HTTP listen port (`0.0.0.0`) |
+| `NODE_ENV` | No (`development`) | Enables `Secure` cookies and production behavior |
+| `DATABASE_URL` | Yes | PostgreSQL connection URL (verified TLS enabled for Neon/Render via `rejectUnauthorized: true`) |
+| `TEST_DATABASE_URL` | Tests only | Explicit local `_test`-suffixed DB URL required by destructive integration tests (refuses cloud/dev/prod DBs) |
+| `SESSION_SECRET` | Prod yes | HMAC-SHA256 secret signing visitor sandbox cookies |
+| `KEY_ENCRYPTION_SECRET` | Prod yes | AES-256-GCM key encrypting agent Ed25519 private keys at rest in PostgreSQL |
+| `GEMINI_API_KEY` / `OPENAI_API_KEY` | Optional | Enables live server-side AI planning & narrative drafting; when omitted or failing, runs in explicit **Deterministic fallback mode** |
 
 ---
 
-## Architecture & Module Map
-
-Single-origin TypeScript service (`Express` + `React/Vite` + `Zod` + `PostgreSQL via pg`):
-
-```text
-Browser (React + Vite SPA + Live SSE)
-   │  HttpOnly anonymous sandbox cookie (trustmesh_sid)
-   ▼
-Express Server (src/server/app.ts)
- ├── session/sandbox.ts     Per-visitor isolated sandbox + rate limiter + key-rotation guard
- ├── registry/seed.ts       Separate Ed25519 identities for Steward, 2 Analysts, Auditor & Attackers
- ├── identity/crypto.ts     Ed25519 signing/verification, SHA-256 canonical digests, AES-256-GCM at rest
- ├── discovery/engine.ts    Runtime capability/permission/availability/freeze/independence ranking + replay
- ├── agents/runtime.ts      Steward (validate + plan), Analyst (TypeScript aggregation), Faulty Analyst
- ├── verifier/auditorSql.ts Independent PostgreSQL SQL CTE aggregation over immutable run_ledger_rows
- ├── reputation/ledger.ts   Transactional at-most-once score deltas, anti-farming receipts, review gating
- ├── runner/orchestrator.ts Shared handoff pipeline for all 4 scenarios, checkpoints, Stop/Freeze, boot recovery
- └── events/bus.ts          Persisted BIGSERIAL events + per-sandbox SSE cursor streaming
-```
-
-### Discovery & Trust Formula
-- **Eligibility filters**: `sandboxId` match, all required capabilities, permitted action, `availability === 'available'`, `isFrozen === false`, exclusion of prior/failed participants, and owner independence (`auditor.ownerAlias !== analyst.ownerAlias`).
-- **Ranking formula** (`src/shared/policy.ts`):
-  `rankScore = reputation * 10 + min(completedJobs, 20)` with deterministic tie-break `handle ASC`.
-- **Reputation policy**: Start `50`, `+5` for independently verified completion, `-15` for attributable signed bad work, clamped `0–100`, applied **at most once per assignment** inside the verdict transaction (`UNIQUE(assignment_id, agent_id)`).
-- **Anti-gaming rules**: Repeated identical `(agent, counterparty, input_digest)` completions earn `+0`; reviews require a verified completion receipt, independent counterparty, different owner, and unique `(receipt_id, reviewer_id)`, and **never mint extra reputation points**.
-
-### Single-Server Trust Boundary & Honest Limitations
-- **Single-server custody**: Private keys are generated per agent and encrypted at rest in PostgreSQL using `KEY_ENCRYPTION_SECRET`, never exposed to clients or logs. Because all agents execute inside one sandboxed backend server, a compromise of the host server itself would compromise key custody (documented honestly instead of pretending to be a decentralized blockchain).
-- **Collusion limits**: Same-owner checks and repeated-input caps block trivial sybils and self-praise, but two distinct external owners colluding offline on varied synthetic inputs could still inflate scores without out-of-band identity proofing.
-- **Unattributed spoofing**: When an impersonator's Ed25519 signature fails against the claimed identity's public key, TrustMesh rejects the handoff with `0` victim penalty and `0` attacker penalty, because an invalid signature does not cryptographically prove which external key generated it.
-- **Render free-tier sleep**: Free Render web services spin down after 15 idle minutes; the first visit after sleep incurs a cold-start delay while the container boots and runs idempotent migrations.
-
----
-
-## Running Tests
+## Automated Tests
 
 ```bash
-# Typecheck + Lint + Vitest (unit + PostgreSQL integration) + Production Build
-DATABASE_URL=postgresql://localhost:5432/trustmesh_test npm run verify:all
+# Typecheck + Lint + 34 Vitest tests (19 unit + 15 PostgreSQL integration) + Production Build
+TEST_DATABASE_URL=postgresql://localhost:5432/trustmesh_test npm run verify:all
 
-# Playwright browser end-to-end suite (against built server on port 3105)
+# Playwright browser end-to-end suite (local production build)
 DATABASE_URL=postgresql://localhost:5432/trustmesh npm run test:e2e
+
+# Playwright browser smoke suite against live HTTPS deployment
+E2E_BASE_URL=https://trustmesh-dumroo.onrender.com npm run test:e2e
 ```
 
-CI runs automatically on push and PR via [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) with a disposable `postgres:16-alpine` service container and no private model keys.
+CI runs automatically on push and PR via [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) using a disposable `postgres:16-alpine` service container and no private model keys. Render is configured to **Auto-Deploy After CI Checks Pass**.
 
 ---
 
-## Deploying to Render + Neon
+## Honest Limitations & AI Usage Disclosure
 
-1. Create a free PostgreSQL database on [Neon](https://neon.com) and copy its pooled connection string (`?sslmode=require`).
-2. In [Render](https://render.com), select **New → Blueprint** (or **New → Web Service** linked to `Tiku57/trustmesh-dumroo` `main` branch):
-   - Build Command: `npm ci && npm run build`
-   - Start Command: `npm start` (runs idempotent migrations safely before listening on `0.0.0.0:$PORT`; never resets data)
-   - Health Check Path: `/healthz`
-   - Secrets: set `DATABASE_URL` (Neon URL), `SESSION_SECRET`, `KEY_ENCRYPTION_SECRET` (auto-generated by `render.yaml`), and optional `GEMINI_API_KEY`.
-   - Enable **Auto-Deploy After CI Checks Pass**.
+- **Single-server key custody**: Agent Ed25519 private keys are encrypted at rest in PostgreSQL and never exposed to clients or logs, but all agents execute within one backend trust boundary (intentionally omitted blockchain/HSM complexity to keep the system explainable in a 15-minute live finalist interview).
+- **Unattributed impersonation**: When a forged signature fails against the claimed agent's public key, TrustMesh rejects with `0` victim penalty and `0` attacker penalty rather than guessing attribution.
+- **Multi-owner collusion**: Same-owner checks and repeated-input `+0` caps stop naive sybils, but distinct external owners collaborating offline on novel inputs remain a known limitation without external identity proofing.
+- **Free-tier sleep**: Render's free Web Service spins down after 15 idle minutes (~30–50s wake latency).
+- **AI disclosure**: Built with ChatGPT (initial architecture/rubric planning) and Antigravity/Gemini (implementation, tests, and audit remediation). Every AI mistake, independent reviewer finding, and fix is logged transparently in [`docs/AI_LOG.md`](./docs/AI_LOG.md).
