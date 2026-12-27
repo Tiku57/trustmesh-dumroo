@@ -1,0 +1,36 @@
+# TrustMesh — 15-Minute Finalist Call Cheat Sheet
+
+## 1. Core Data Flow (2-Minute Explanation)
+1. **Isolated Visitor Sandbox** (`src/server/session/sandbox.ts`): First request sets an HMAC-signed HttpOnly cookie (`trustmesh_sid`), creates a `sandboxes` row, and seeds 9 agents (4 core honest agents + 5 labeled sandbox attackers) with separate Ed25519 keypairs encrypted at rest via AES-256-GCM.
+2. **Steward → Analyst → Auditor Pipeline** (`src/server/runner/orchestrator.ts`):
+   - **Steward** (`src/server/agents/runtime.ts`) parses the synthetic business question via `planner/llm.ts` (optional Gemini/OpenAI with Zod schema + 4.5s timeout + deterministic fallback) and validates raw rows (`src/shared/ledgerFixture.ts`).
+   - **Discovery** (`src/server/discovery/engine.ts`) filters agents at runtime by sandbox, capabilities, permitted action, availability, freeze state, and owner independence, then ranks by `reputation * 10 + min(completedJobs, 20)` with `handle ASC` tie-break.
+   - **Signed Handoffs** (`src/server/identity/crypto.ts`) canonicalize `{ senderId, recipientId, sandboxId, runId, action, artifactDigest, timestampIso, nonce }` and sign/verify with Node `crypto` Ed25519. Nonce uniqueness is enforced transactionally by `handoffs.nonce UNIQUE`.
+   - **Independent Auditor** (`src/server/verifier/auditorSql.ts`) reads immutable `run_ledger_rows` and recomputes row membership, exclusions, and regional totals using **PostgreSQL SQL CTEs**, completely separate from the Analyst's TypeScript aggregation.
+   - **Transactional Reputation** (`src/server/reputation/ledger.ts`) updates scores inside the exact same DB transaction as the verdict, guarded by `UNIQUE(assignment_id, agent_id)` so each outcome applies at most once.
+
+## 2. Where Each Defense Lives
+- **Impersonation**: `verifyHandoffEnvelope` in `src/server/identity/crypto.ts` + `submitAndVerifyHandoffTx` in `src/server/runner/orchestrator.ts`. Verifies Ed25519 signature against the **claimed sender's registered public key**, SHA-256 payload digest, freshness window, permissions, freeze flag, and DB unique nonce.
+- **Fake reviews**: `submitReviewTx` in `src/server/reputation/ledger.ts`. Enforces existing `completion_receipts` row, matching target, independent counterparty (`reviewer === counterparty`), no self-review, no same-owner review (`owner_alias`), unique accepted review per `(receipt_id, reviewer_id)`, and `+0` reputation delta.
+- **Bad work + Counterfactual Replay**: `verifyReportViaIndependentSql` in `src/server/verifier/auditorSql.ts` catches the signed numeric inflation, withholds the report, applies `-15` once via `applyReputationForAssignmentTx`, computes `computeNextHireReplay` in `src/server/discovery/engine.ts` holding availability constant, then excludes the failed agent and recovers with an honest analyst.
+- **Human Control (Stop / Freeze)**: `stopRun`, `setAgentFrozen`, and `assertCommitAllowedTx` in `src/server/runner/orchestrator.ts`. Cancellation is persisted FIRST in PostgreSQL, `active_work_token` is rotated, the `AbortController` fires, and every write re-checks token + freeze state `FOR UPDATE` before committing.
+
+## 3. Honest Limitations to State Clearly
+- **Single-server key custody**: Agent private keys live encrypted in PostgreSQL on one backend server (not HSM/decentralized custody).
+- **Unattributed impersonation**: Failed Ed25519 signatures cannot prove which external key forged the message, so neither the victim nor the unverified signer changes score.
+- **Collusion boundary**: Same-owner blocking and repeated-input `+0` caps stop naive sybils, but distinct external owners collaborating on novel inputs remain a known limitation without external identity proofing.
+
+## 4. Three Small Live Changes to Practice (with Tests!)
+
+### Change A: Tighten Bad Work penalty from `-15` to `-25`
+- **Edit**: `src/shared/policy.ts` → `REJECTED_WORK_DELTA: -25`
+- **Verify**: Run `npm test` — notice `tests/integration/trustmesh.integration.test.ts` catches `attackerScoreAfter` changing from `37` (`52 - 15`) to `27` (`52 - 25`); update expectation and re-run green!
+
+### Change B: Add a new capability requirement (e.g. `currency.usd`)
+- **Edit 1**: `src/server/registry/seed.ts` → add `'currency.usd'` to `analyst-vega` (and omit from `analyst-nova`).
+- **Edit 2**: `src/server/runner/orchestrator.ts` → add `'currency.usd'` to `requiredCapabilities` in analyst discovery.
+- **Verify**: Run `npm run test:unit` / click **Run verified report** → **Why selected?** shows `analyst-nova` excluded (`Missing capabilities: currency.usd`) and `analyst-vega` winning automatically!
+
+### Change C: Flip discovery tie-break from `handle ASC` to `completedJobs DESC, handle DESC`
+- **Edit**: `src/server/discovery/engine.ts` → update comparator inside `evaluateDiscovery` (and `POLICY.DISCOVERY_FORMULA_TEXT` in `src/shared/policy.ts`).
+- **Verify**: Run `npm run test:unit` (`tests/unit/discovery.test.ts`) to confirm deterministic tie-break behavior!
