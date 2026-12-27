@@ -106,8 +106,8 @@ async function buildWorkspaceState(sandboxId: string): Promise<WorkspaceState> {
     goalText: sb.goal_text,
     llmAvailable: config.llmAvailable,
     llmModeLabel: config.llmAvailable
-      ? `Model-assisted (${config.geminiApiKey ? config.geminiModel : config.openaiModel}) with deterministic fallback`
-      : 'Deterministic mode (preset goal parser — no API key required)',
+      ? `Live AI planning enabled (${config.geminiApiKey ? `Gemini ${config.geminiModel}` : `OpenAI ${config.openaiModel}`}) with deterministic fallback`
+      : 'Deterministic fallback mode (no server LLM API key configured)',
     inclusionRules: LEDGER_INCLUSION_RULES,
     ledgerPreview: buildLedgerWithQuantityOverride(DEFAULT_SYNTHETIC_LEDGER, sb.editable_quantity),
     agents,

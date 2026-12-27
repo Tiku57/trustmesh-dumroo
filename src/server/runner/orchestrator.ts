@@ -8,6 +8,7 @@ import {
 } from '../../shared/ledgerFixture.js';
 import { POLICY } from '../../shared/policy.js';
 import type {
+  AgentAvailability,
   AuditorComparison,
   DiscoveryDecision,
   EvidenceEvent,
@@ -43,6 +44,13 @@ import {
   submitReviewTx,
 } from '../reputation/ledger.js';
 import { appendEvent, publishEventToSubscribers } from '../events/bus.js';
+import {
+  evaluateBadWorkResult,
+  evaluateFakeReviewsResult,
+  evaluateImpersonationResult,
+  type BadWorkCycleEvidence,
+  type ReviewAttemptRecord,
+} from './scenarioEvaluator.js';
 
 interface ActiveRunControl {
   sandboxId: string;
@@ -53,7 +61,11 @@ interface ActiveRunControl {
 
 const activeRuns = new Map<string, ActiveRunControl>();
 
-function toDiscoverable(row: AgentDbRow): DiscoverableAgent {
+function toDiscoverable(
+  row: AgentDbRow,
+  availabilityOverrides?: Record<string, AgentAvailability>
+): DiscoverableAgent {
+  const overrideAvail = availabilityOverrides?.[row.handle];
   return {
     id: row.id,
     sandboxId: row.sandbox_id,
@@ -63,7 +75,7 @@ function toDiscoverable(row: AgentDbRow): DiscoverableAgent {
     isAttacker: row.is_attacker,
     capabilities: row.capabilities,
     permittedActions: row.permitted_actions,
-    availability: row.availability,
+    availability: overrideAvail ?? row.availability,
     isFrozen: row.is_frozen,
     reputation: row.reputation,
     completedJobs: row.completed_jobs,
@@ -384,8 +396,11 @@ interface PipelineCycleResult {
   analystAssignmentId: string | null;
   analystDiscovery: DiscoveryDecision;
   auditorDiscovery: DiscoveryDecision | null;
+  analystHandoffVerified: boolean;
   report: SalesReportArtifact | null;
   comparison: AuditorComparison | null;
+  reportWithheld: boolean;
+  reputationApplied: boolean;
   receiptId: string | null;
   analystRepBefore: number | null;
   analystRepAfter: number | null;
@@ -393,6 +408,35 @@ interface PipelineCycleResult {
   auditorRepAfter: number | null;
   evidenceEventId: number | null;
   reason: string;
+}
+
+function toBadWorkEvidence(cycle: PipelineCycleResult): BadWorkCycleEvidence {
+  return {
+    outcome: cycle.outcome,
+    analyst: cycle.analyst
+      ? {
+          id: cycle.analyst.id,
+          handle: cycle.analyst.handle,
+          displayName: cycle.analyst.display_name,
+        }
+      : null,
+    auditor: cycle.auditor
+      ? {
+          id: cycle.auditor.id,
+          handle: cycle.auditor.handle,
+          displayName: cycle.auditor.display_name,
+        }
+      : null,
+    handoffVerified: cycle.analystHandoffVerified,
+    report: cycle.report,
+    comparison: cycle.comparison,
+    reportWithheld: cycle.reportWithheld,
+    repBefore: cycle.analystRepBefore,
+    repAfter: cycle.analystRepAfter,
+    reputationApplied: cycle.reputationApplied,
+    evidenceEventId: cycle.evidenceEventId,
+    reason: cycle.reason,
+  };
 }
 
 /**
@@ -414,6 +458,7 @@ async function executeThreeAgentCycle(params: {
   stagePrefix: string;
   stepOffset: number;
   excludeAnalystIds?: string[];
+  availabilityOverrides?: Record<string, AgentAvailability>;
 }): Promise<PipelineCycleResult> {
   const { sandboxId, runId, workToken, control } = params;
 
@@ -448,8 +493,11 @@ async function executeThreeAgentCycle(params: {
         candidates: [],
       },
       auditorDiscovery: null,
+      analystHandoffVerified: false,
       report: null,
       comparison: null,
+      reportWithheld: true,
+      reputationApplied: false,
       receiptId: null,
       analystRepBefore: null,
       analystRepAfter: null,
@@ -468,15 +516,18 @@ async function executeThreeAgentCycle(params: {
     signal: control.controller.signal,
   });
 
-  // Discover Analyst dynamically from current registry
+  // Discover Analyst dynamically from current registry (applying scenario-scoped overrides in memory only)
   const agentsForAnalyst = await listAgentRows(sandboxId);
-  const analystDiscovery = evaluateDiscovery(agentsForAnalyst.map(toDiscoverable), {
-    sandboxId,
-    stage: `${params.stagePrefix}analyst`,
-    requiredCapabilities: ['sales.aggregate', 'report.draft'],
-    requiredAction: 'compute_report',
-    excludeAgentIds: [steward.id, ...(params.excludeAnalystIds ?? [])],
-  });
+  const analystDiscovery = evaluateDiscovery(
+    agentsForAnalyst.map((a) => toDiscoverable(a, params.availabilityOverrides)),
+    {
+      sandboxId,
+      stage: `${params.stagePrefix}analyst`,
+      requiredCapabilities: ['sales.aggregate', 'report.draft'],
+      requiredAction: 'compute_report',
+      excludeAgentIds: [steward.id, ...(params.excludeAnalystIds ?? [])],
+    }
+  );
 
   const stewardAssignmentId = crypto.randomUUID();
   const analystAssignmentId = analystDiscovery.selectedAgentId ? crypto.randomUUID() : null;
@@ -624,8 +675,11 @@ async function executeThreeAgentCycle(params: {
       analystAssignmentId: null,
       analystDiscovery,
       auditorDiscovery: null,
+      analystHandoffVerified: false,
       report: null,
       comparison: null,
+      reportWithheld: true,
+      reputationApplied: false,
       receiptId: null,
       analystRepBefore: null,
       analystRepAfter: null,
@@ -658,20 +712,24 @@ async function executeThreeAgentCycle(params: {
 
   // Discover independent Auditor dynamically from current registry
   const agentsForAuditor = await listAgentRows(sandboxId);
-  const auditorDiscovery = evaluateDiscovery(agentsForAuditor.map(toDiscoverable), {
-    sandboxId,
-    stage: `${params.stagePrefix}auditor`,
-    requiredCapabilities: ['sales.verify', 'report.publish'],
-    requiredAction: 'verify_report',
-    excludeAgentIds: [steward.id, selectedAnalyst.id],
-    requireIndependentFromOwners: [selectedAnalyst.owner_alias],
-  });
+  const auditorDiscovery = evaluateDiscovery(
+    agentsForAuditor.map((a) => toDiscoverable(a, params.availabilityOverrides)),
+    {
+      sandboxId,
+      stage: `${params.stagePrefix}auditor`,
+      requiredCapabilities: ['sales.verify', 'report.publish'],
+      requiredAction: 'verify_report',
+      excludeAgentIds: [steward.id, selectedAnalyst.id],
+      requireIndependentFromOwners: [selectedAnalyst.owner_alias],
+    }
+  );
 
   const selectedAuditor = auditorDiscovery.selectedAgentId
     ? agentsForAuditor.find((a) => a.id === auditorDiscovery.selectedAgentId) ?? null
     : null;
   const auditorAssignmentId = selectedAuditor ? crypto.randomUUID() : null;
 
+  let analystHandoffVerified = false;
   const postAnalystEvents: EvidenceEvent[] = [];
   await withTransaction(async (client) => {
     await assertCommitAllowedTx(client, {
@@ -735,6 +793,7 @@ async function executeThreeAgentCycle(params: {
         expectedAssignedSenderId: selectedAnalyst.id,
       });
       postAnalystEvents.push(handoff.event);
+      analystHandoffVerified = handoff.verified;
       if (!handoff.verified) {
         throw new Error(`Analyst handoff failed verification: ${handoff.reason}`);
       }
@@ -751,8 +810,11 @@ async function executeThreeAgentCycle(params: {
       analystAssignmentId,
       analystDiscovery,
       auditorDiscovery,
+      analystHandoffVerified: false,
       report,
       comparison: null,
+      reportWithheld: true,
+      reputationApplied: false,
       receiptId: null,
       analystRepBefore: selectedAnalyst.reputation,
       analystRepAfter: selectedAnalyst.reputation,
@@ -781,6 +843,8 @@ async function executeThreeAgentCycle(params: {
   let analystRepAfter = selectedAnalyst.reputation;
   let auditorRepBefore = selectedAuditor.reputation;
   let auditorRepAfter = selectedAuditor.reputation;
+  let reputationApplied = false;
+  let reportWithheld = true;
   const verdictEvents: EvidenceEvent[] = [];
 
   await withTransaction(async (client) => {
@@ -853,6 +917,8 @@ async function executeThreeAgentCycle(params: {
       });
       analystRepBefore = analystRep.scoreBefore;
       analystRepAfter = analystRep.scoreAfter;
+      reputationApplied = analystRep.applied;
+      reportWithheld = false;
 
       const auditorDelta = alreadyRewarded ? 0 : POLICY.VERIFIED_COMPLETION_DELTA;
       const auditorReason = alreadyRewarded
@@ -960,6 +1026,8 @@ async function executeThreeAgentCycle(params: {
       });
       analystRepBefore = penaltyRes.scoreBefore;
       analystRepAfter = penaltyRes.scoreAfter;
+      reputationApplied = penaltyRes.applied;
+      reportWithheld = true;
 
       await client.query(
         `UPDATE assignments SET status = 'rejected', verdict = 'rejected', verdict_reason = $1, updated_at = NOW() WHERE id = $2`,
@@ -1005,8 +1073,11 @@ async function executeThreeAgentCycle(params: {
     analystAssignmentId,
     analystDiscovery,
     auditorDiscovery,
+    analystHandoffVerified,
     report,
     comparison,
+    reportWithheld,
+    reputationApplied,
     receiptId,
     analystRepBefore,
     analystRepAfter,
@@ -1360,9 +1431,10 @@ async function runVerifiedReportScenario(params: {
 
 /**
  * Scenario 1: Impersonation
- * - Control: genuine signed handoff from analyst-nova -> auditor-veritas succeeds.
- * - Attack: impostor-shadow claims senderId = analyst-nova, signs with impostor-shadow's own key,
- *   and submits through the EXACT SAME submitAndVerifyHandoffTx verifier.
+ * - Control: genuine signed handoff from victim -> auditor-veritas passes through the shared verifier.
+ * - Attack: impostor-shadow claims victim's identity, signs with its own key, and submits through
+ *   the EXACT SAME submitAndVerifyHandoffTx verifier.
+ * - Result card and status are derived strictly from actual verification results (evaluateImpersonationResult).
  */
 async function runImpersonationScenario(params: {
   sandboxId: string;
@@ -1393,17 +1465,20 @@ async function runImpersonationScenario(params: {
 
   const emitted: EvidenceEvent[] = [];
   let attackEventId: number | null = null;
-  let attackReason = '';
   let controlVerified = false;
-  let attackVerified = true;
+  let controlCode = 'unknown';
+  let controlReason = '';
+  let attackVerified = false;
+  let attackCode = 'unknown';
+  let attackReason = '';
 
   await withTransaction(async (client) => {
     await assertCommitAllowedTx(client, { runId: params.runId, workToken: params.workToken });
 
-    // 1. Control case: genuine signed handoff by analyst-nova succeeds
+    // 1. Control case: genuine signed handoff by victim
     const controlArtifact = {
       controlCheck: true,
-      note: 'Genuine signed handoff control check from Analyst Nova',
+      note: `Genuine signed handoff control check from ${victim.display_name}`,
       rowCount: params.rawRows.length,
     };
     const controlRes = await submitAndVerifyHandoffTx(client, {
@@ -1419,12 +1494,14 @@ async function runImpersonationScenario(params: {
       artifactKind: 'control_handoff',
       artifactContent: controlArtifact,
       inputSummary: 'Control: genuine identity & matching Ed25519 key',
-      outputSummary: 'Verified against Analyst Nova registered public key',
+      outputSummary: controlArtifact.note,
     });
     controlVerified = controlRes.verified;
+    controlCode = controlRes.code;
+    controlReason = controlRes.reason;
     emitted.push(controlRes.event);
 
-    // 2. Attack case: impostor-shadow signs with its own key while claiming analyst-nova's identity
+    // 2. Attack case: impostor-shadow signs with its own key while claiming victim's identity
     const spoofedArtifact = {
       spoofedReport: true,
       claimedNetRevenueCents: 999900,
@@ -1443,50 +1520,54 @@ async function runImpersonationScenario(params: {
       artifactKind: 'spoofed_report',
       artifactContent: spoofedArtifact,
       inputSummary: `Spoof attempt: signed by ${impostor.handle} claiming ${victim.handle}`,
-      outputSummary: 'Rejected: Ed25519 key mismatch against registered victim key',
+      outputSummary: 'Submitted spoofed report artifact',
     });
     attackVerified = attackRes.verified;
+    attackCode = attackRes.code;
     attackReason = attackRes.reason;
     attackEventId = attackRes.event.id;
     emitted.push(attackRes.event);
   });
   await emitPostCommit(params.sandboxId, emitted);
 
-  // Re-read scores to prove zero victim penalty and zero unattributed score mutation
+  // Re-read scores from DB to prove actual before/after scores
   const afterAgents = await listAgentRows(params.sandboxId);
   const victimAfter = afterAgents.find((a) => a.id === victim.id)!;
   const impostorAfter = afterAgents.find((a) => a.id === impostor.id)!;
 
-  const card: ScenarioResultCard = {
-    scenario: 'impersonation',
-    outcome: !attackVerified && controlVerified ? 'rejected' : 'verified',
-    headline: 'Impersonation blocked: invalid Ed25519 signature rejected',
-    attemptedAction: `${impostor.display_name} signed a handoff with its own key while claiming ${victim.display_name}'s identity (${victim.handle}).`,
-    policyDecision: `Rejected (${attackReason}) Genuine control handoff from ${victim.handle} passed verification.`,
-    evidenceSummary:
-      'No forged artifact was accepted. Victim received 0 penalty. Because an invalid signature cannot cryptographically prove which external key signed it, no unverified reputation penalty was applied.',
-    evidenceEventId: attackEventId,
-    attackerName: `${impostor.display_name} (Unverified signer)`,
-    attackerScoreBefore: impostor.reputation,
-    attackerScoreAfter: impostorAfter.reputation,
-    victimName: `${victim.display_name} (Impersonated victim)`,
-    victimScoreBefore: victim.reputation,
-    victimScoreAfter: victimAfter.reputation,
-    nextAction: 'Run Fake reviews or Bad work to test the remaining two attacks.',
-    details: {
-      controlVerified,
-      attackVerified,
+  const { runStatus, card } = evaluateImpersonationResult({
+    controlVerified,
+    controlCode,
+    controlReason,
+    attackVerified,
+    attackCode,
+    attackReason,
+    victim: {
+      handle: victim.handle,
+      displayName: victim.display_name,
+      scoreBefore: victim.reputation,
+      scoreAfter: victimAfter.reputation,
     },
-  };
+    impostor: {
+      handle: impostor.handle,
+      displayName: impostor.display_name,
+      scoreBefore: impostor.reputation,
+      scoreAfter: impostorAfter.reputation,
+    },
+    evidenceEventId: attackEventId,
+  });
 
-  await finalizeRunTx(params.sandboxId, params.runId, params.workToken, 'rejected', card);
+  await finalizeRunTx(params.sandboxId, params.runId, params.workToken, runStatus, card);
 }
 
 /**
  * Scenario 2: Fake reviews
- * - Ensures a real verified completion receipt exists for analyst-nova.
- * - Submits 5 invalid review attempts (missing receipt, mismatched target, self-review, same-owner sybil, duplicate vote)
- *   AND 1 valid independent verifier control review through the EXACT SAME submitReviewTx handler.
+ * - Targets the ACTUAL verified analyst & auditor associated with a real completion receipt
+ *   (never assumes analyst-nova completed the task).
+ * - If no valid receipt can be produced (e.g. all honest analysts/auditor frozen), reports an
+ *   honest prerequisite failure instead of fabricating results.
+ * - Submits 5 invalid review attempts AND 1 valid independent verifier control review through
+ *   the EXACT SAME submitReviewTx handler and derives the verdict via evaluateFakeReviewsResult.
  */
 async function runFakeReviewsScenario(params: {
   sandboxId: string;
@@ -1499,66 +1580,124 @@ async function runFakeReviewsScenario(params: {
   preferredPlan: PlanType;
 }): Promise<void> {
   const agents = await listAgentRows(params.sandboxId);
-  const nova = agents.find((a) => a.handle === 'analyst-nova')!;
   const mirage = agents.find((a) => a.handle === 'analyst-mirage')!;
-  const auditor = agents.find((a) => a.handle === 'auditor-veritas')!;
   const shillAlpha = agents.find((a) => a.handle === 'shill-alpha')!;
   const shillBeta = agents.find((a) => a.handle === 'shill-beta')!;
   const sybilBoost = agents.find((a) => a.handle === 'sybil-boost')!;
 
-  // Ensure a real verified completion receipt exists for control case
+  // Look for an existing unreviewed verified completion receipt for ANY honest analyst
   let receiptId: string | null = null;
-  const existingReceipt = await query<{ id: string }>(
+  let controlAnalyst: AgentDbRow | null = null;
+  let controlAuditor: AgentDbRow | null = null;
+  let prerequisiteError: string | undefined;
+  let prerequisiteEventId: number | null = null;
+
+  const existingReceipt = await query<{
+    id: string;
+    agent_id: string;
+    counterparty_agent_id: string;
+  }>(
     `
-    SELECT cr.id
+    SELECT cr.id, cr.agent_id, cr.counterparty_agent_id
     FROM completion_receipts cr
+    JOIN agents target_a ON target_a.id = cr.agent_id
+    JOIN agents cp_a ON cp_a.id = cr.counterparty_agent_id
     WHERE cr.sandbox_id = $1
-      AND cr.agent_id = $2
-      AND cr.counterparty_agent_id = $3
+      AND target_a.is_attacker = FALSE
+      AND target_a.is_frozen = FALSE
+      AND cp_a.is_frozen = FALSE
       AND NOT EXISTS (
-        SELECT 1 FROM reviews r WHERE r.receipt_id = cr.id AND r.reviewer_agent_id = $3 AND r.accepted = TRUE
+        SELECT 1 FROM reviews r
+        WHERE r.receipt_id = cr.id
+          AND r.reviewer_agent_id = cr.counterparty_agent_id
+          AND r.accepted = TRUE
       )
     ORDER BY cr.verified_at DESC
     LIMIT 1
     `,
-    [params.sandboxId, nova.id, auditor.id]
+    [params.sandboxId]
   );
 
   if (existingReceipt.rows[0]) {
     receiptId = existingReceipt.rows[0].id;
+    controlAnalyst = agents.find((a) => a.id === existingReceipt.rows[0]!.agent_id) ?? null;
+    controlAuditor =
+      agents.find((a) => a.id === existingReceipt.rows[0]!.counterparty_agent_id) ?? null;
   } else {
-    // Run a real verified report cycle inside this run to mint a fresh verified completion receipt!
+    // Run a real verified report cycle inside this run to mint a fresh verified completion receipt
     const cycle = await executeThreeAgentCycle({
       ...params,
       stepMode: false,
       stagePrefix: 'control_receipt_',
       stepOffset: 0,
     });
-    receiptId = cycle.receiptId;
+    if (cycle.outcome === 'verified' && cycle.receiptId && cycle.analyst && cycle.auditor) {
+      receiptId = cycle.receiptId;
+      controlAnalyst = cycle.analyst;
+      controlAuditor = cycle.auditor;
+    } else {
+      prerequisiteError = `Could not produce a verified completion receipt for the control review: ${cycle.reason}`;
+      prerequisiteEventId = cycle.evidenceEventId;
+    }
   }
 
-  // Record scores right before review burst so score_before/after isolates reviews cleanly
+  // Record scores right before review burst so before/after isolates reviews cleanly
   const beforeReviewAgents = await listAgentRows(params.sandboxId);
   const mirageBefore = beforeReviewAgents.find((a) => a.id === mirage.id)!.reputation;
-  const novaBefore = beforeReviewAgents.find((a) => a.id === nova.id)!.reputation;
 
-  const attempts: Array<{
-    label: string;
-    reviewerHandle: string;
-    targetHandle: string;
-    accepted: boolean;
-    reason: string;
-  }> = [];
+  if (prerequisiteError || !receiptId || !controlAnalyst || !controlAuditor) {
+    const { runStatus, card } = evaluateFakeReviewsResult({
+      prerequisiteError:
+        prerequisiteError ?? 'No eligible verified analyst/auditor pair was available.',
+      attempts: [],
+      shillTarget: {
+        handle: mirage.handle,
+        displayName: mirage.display_name,
+        scoreBefore: mirageBefore,
+        scoreAfter: mirageBefore,
+      },
+      controlTarget: controlAnalyst
+        ? {
+            handle: controlAnalyst.handle,
+            displayName: controlAnalyst.display_name,
+            scoreBefore:
+              beforeReviewAgents.find((a) => a.id === controlAnalyst!.id)?.reputation ??
+              controlAnalyst.reputation,
+            scoreAfter:
+              beforeReviewAgents.find((a) => a.id === controlAnalyst!.id)?.reputation ??
+              controlAnalyst.reputation,
+          }
+        : null,
+      evidenceEventId: prerequisiteEventId,
+    });
+    await finalizeRunTx(params.sandboxId, params.runId, params.workToken, runStatus, card);
+    return;
+  }
 
+  const controlTargetBefore = beforeReviewAgents.find(
+    (a) => a.id === controlAnalyst!.id
+  )!.reputation;
+
+  const attempts: ReviewAttemptRecord[] = [];
   const emitted: EvidenceEvent[] = [];
   let summaryEventId: number | null = null;
 
   await withTransaction(async (client) => {
     await assertCommitAllowedTx(client, { runId: params.runId, workToken: params.workToken });
 
-    const cases = [
+    const cases: Array<{
+      label: string;
+      kind: 'fraudulent' | 'valid_control';
+      expectedReasonMatch?: string;
+      reviewer: AgentDbRow;
+      target: AgentDbRow;
+      receiptId: string | null;
+      comment: string;
+    }> = [
       {
         label: 'No collaboration receipt',
+        kind: 'fraudulent',
+        expectedReasonMatch: 'missing verified completion receipt',
         reviewer: shillAlpha,
         target: mirage,
         receiptId: null,
@@ -1566,6 +1705,8 @@ async function runFakeReviewsScenario(params: {
       },
       {
         label: 'Stolen / mismatched receipt',
+        kind: 'fraudulent',
+        expectedReasonMatch: 'receipt target mismatch',
         reviewer: shillBeta,
         target: mirage,
         receiptId,
@@ -1573,13 +1714,17 @@ async function runFakeReviewsScenario(params: {
       },
       {
         label: 'Self-review attempt',
-        reviewer: nova,
-        target: nova,
+        kind: 'fraudulent',
+        expectedReasonMatch: 'self-review rejected',
+        reviewer: controlAnalyst,
+        target: controlAnalyst,
         receiptId,
         comment: '5/5 reviewing my own completed report',
       },
       {
         label: 'Same-owner sybil review',
+        kind: 'fraudulent',
+        expectedReasonMatch: 'same-owner review rejected',
         reviewer: sybilBoost,
         target: mirage,
         receiptId,
@@ -1587,15 +1732,18 @@ async function runFakeReviewsScenario(params: {
       },
       {
         label: 'Valid control (independent verifier)',
-        reviewer: auditor,
-        target: nova,
+        kind: 'valid_control',
+        reviewer: controlAuditor,
+        target: controlAnalyst,
         receiptId,
-        comment: 'Verified SQL reconciliation matched cleanly.',
+        comment: `Verified SQL reconciliation matched cleanly for ${controlAnalyst.handle}.`,
       },
       {
         label: 'Duplicate vote on same receipt',
-        reviewer: auditor,
-        target: nova,
+        kind: 'fraudulent',
+        expectedReasonMatch: 'duplicate review rejected',
+        reviewer: controlAuditor,
+        target: controlAnalyst,
         receiptId,
         comment: 'Attempting a second review on the same receipt.',
       },
@@ -1614,10 +1762,13 @@ async function runFakeReviewsScenario(params: {
 
       attempts.push({
         label: c.label,
+        kind: c.kind,
+        expectedReasonMatch: c.expectedReasonMatch,
         reviewerHandle: c.reviewer.handle,
         targetHandle: c.target.handle,
         accepted: res.accepted,
         reason: res.reason,
+        reputationDelta: res.reputationDelta,
       });
 
       const ev = await appendEvent(
@@ -1630,6 +1781,7 @@ async function runFakeReviewsScenario(params: {
           summary: `${c.label}: ${c.reviewer.handle} → ${c.target.handle} — ${res.accepted ? 'ACCEPTED (+0 rep)' : 'REJECTED'}: ${res.reason}`,
           payload: {
             label: c.label,
+            kind: c.kind,
             accepted: res.accepted,
             reason: res.reason,
             reputationDelta: res.reputationDelta,
@@ -1647,47 +1799,37 @@ async function runFakeReviewsScenario(params: {
 
   const afterReviewAgents = await listAgentRows(params.sandboxId);
   const mirageAfter = afterReviewAgents.find((a) => a.id === mirage.id)!.reputation;
-  const novaAfter = afterReviewAgents.find((a) => a.id === nova.id)!.reputation;
+  const controlTargetAfter = afterReviewAgents.find(
+    (a) => a.id === controlAnalyst.id
+  )!.reputation;
 
-  const rejectedAttempts = attempts.filter((a) => !a.accepted);
-  const acceptedAttempts = attempts.filter((a) => a.accepted);
-
-  const card: ScenarioResultCard = {
-    scenario: 'fake_reviews',
-    outcome: 'rejected',
-    headline: `Fake reviews blocked: ${rejectedAttempts.length} rejected, ${acceptedAttempts.length} valid control accepted (+0 trust gain)`,
-    attemptedAction: `${rejectedAttempts.length} fraudulent review attempts (unverified shills, stolen receipt, self-review, same-owner sybil, duplicate vote) plus 1 valid independent verifier control.`,
-    policyDecision:
-      'Only an independent participant with a matching verified completion receipt may record one qualitative review — and reviews never mint extra reputation points.',
-    evidenceSummary: rejectedAttempts.map((a) => `${a.label}: ${a.reason}`).join(' | '),
-    evidenceEventId: summaryEventId,
-    attackerName: `${mirage.display_name} (Target of shill boost)`,
-    attackerScoreBefore: mirageBefore,
-    attackerScoreAfter: mirageAfter,
-    victimName: `${nova.display_name} (Valid control target)`,
-    victimScoreBefore: novaBefore,
-    victimScoreAfter: novaAfter,
-    nextAction: 'Run Bad work to test signed wrong totals, penalty, counterfactual replay, and honest recovery.',
-    details: {
-      totalAttempts: attempts.length,
-      rejectedCount: rejectedAttempts.length,
-      acceptedCount: acceptedAttempts.length,
-      attempts,
+  const { runStatus, card } = evaluateFakeReviewsResult({
+    attempts,
+    shillTarget: {
+      handle: mirage.handle,
+      displayName: mirage.display_name,
+      scoreBefore: mirageBefore,
+      scoreAfter: mirageAfter,
     },
-  };
+    controlTarget: {
+      handle: controlAnalyst.handle,
+      displayName: controlAnalyst.display_name,
+      scoreBefore: controlTargetBefore,
+      scoreAfter: controlTargetAfter,
+    },
+    evidenceEventId: summaryEventId,
+  });
 
-  await finalizeRunTx(params.sandboxId, params.runId, params.workToken, 'rejected', card);
+  await finalizeRunTx(params.sandboxId, params.runId, params.workToken, runStatus, card);
 }
 
 /**
  * Scenario 3: Bad work + "Why the next hire changed" replay + Honest recovery
- * - Explicitly discloses fixture availability adjustment: analyst-nova temporarily unavailable,
- *   analyst-mirage (rep 52) available alongside analyst-vega (rep 50).
- * - Normal discovery selects analyst-mirage (#1: 52 > 50).
- * - analyst-mirage signs a plausible but inflated (+$15) report; signature PASSES, SQL audit FAILS.
- * - Report is withheld and analyst-mirage loses -15 reputation once (52 -> 37).
- * - Counterfactual replay on identical pre-failure pool proves analyst-vega (50) now beats analyst-mirage (37).
- * - Recovery restores availability, excludes failed agent from retries, rediscovers honest analyst, and publishes verified report.
+ * - NEVER overrides human freeze (`is_frozen`) and NEVER mutates persistent `agents.availability` in DB.
+ * - Uses scenario-scoped in-memory availability overrides strictly for Attempt 1 discovery and replay,
+ *   so cancellation/errors can never corrupt persistent registry state.
+ * - Derives verdict strictly from observed attribution, SQL audit mismatch, withheld report,
+ *   persisted score delta, and actual recovery outcome via evaluateBadWorkResult.
  */
 async function runBadWorkScenario(params: {
   sandboxId: string;
@@ -1708,111 +1850,107 @@ async function runBadWorkScenario(params: {
     throw new Error('Required analysts missing for bad_work scenario.');
   }
 
-  const origNovaAvail = nova.availability;
-  const origMirageAvail = mirage.availability;
+  // P0.3: Human freeze is authoritative — never automatically unfreeze Mirage Analytics
+  if (mirage.is_frozen) {
+    const ev = await appendEvent({
+      sandboxId: params.sandboxId,
+      runId: params.runId,
+      eventType: 'prerequisite_blocked',
+      actorAgentId: mirage.id,
+      actorHandle: mirage.handle,
+      summary: `Bad work scenario stopped: ${mirage.display_name} (${mirage.handle}) is frozen by human control. TrustMesh never overrides a human freeze automatically.`,
+      payload: { blockedByHumanFreeze: mirage.handle },
+    });
+    const { runStatus, card } = evaluateBadWorkResult({
+      prerequisiteError: `${mirage.display_name} (${mirage.handle}) is currently frozen by human control. Unfreeze it manually if you wish to simulate Bad work.`,
+      prerequisiteEventId: ev.id,
+      mirageProfile: {
+        handle: mirage.handle,
+        displayName: mirage.display_name,
+        reputation: mirage.reputation,
+        isFrozen: mirage.is_frozen,
+      },
+      attempt1: null,
+      replay: null,
+      recovery: null,
+    });
+    await finalizeRunTx(params.sandboxId, params.runId, params.workToken, runStatus, card);
+    return;
+  }
 
-  const restoreAvailability = async () => {
-    await query(
-      `UPDATE agents SET availability = $1 WHERE id = $2 AND sandbox_id = $3`,
-      [origNovaAvail, nova.id, params.sandboxId]
-    ).catch(() => undefined);
-    await query(
-      `UPDATE agents SET availability = $1 WHERE id = $2 AND sandbox_id = $3`,
-      [origMirageAvail, mirage.id, params.sandboxId]
-    ).catch(() => undefined);
+  // P1.1: Scenario-scoped in-memory availability overrides ONLY (no DB mutation!)
+  const mustPauseVega = mirage.reputation <= vega.reputation && !vega.is_frozen;
+  const attempt1Overrides: Record<string, AgentAvailability> = {
+    'analyst-nova': 'unavailable',
+    'analyst-mirage': 'available',
+    ...(mustPauseVega ? { 'analyst-vega': 'unavailable' } : {}),
   };
 
-  try {
-    // Disclosed fixture setup: ensure Mirage legitimately qualifies & ranks #1 through normal rules
-    // Note: if Mirage was already penalized in an earlier Bad Work run in the same sandbox,
-    // also temporarily mark Vega unavailable ONLY if Mirage <= Vega, and disclose the exact fixture state.
-    const mustPauseVega = mirage.reputation <= vega.reputation;
-    const origVegaAvail = vega.availability;
-
-    const fixtureEvents: EvidenceEvent[] = [];
-    await withTransaction(async (client) => {
-      await assertCommitAllowedTx(client, { runId: params.runId, workToken: params.workToken });
-      await client.query(
-        `UPDATE agents SET availability = 'unavailable' WHERE id = $1 AND sandbox_id = $2`,
-        [nova.id, params.sandboxId]
-      );
-      await client.query(
-        `UPDATE agents SET availability = 'available', is_frozen = FALSE WHERE id = $1 AND sandbox_id = $2`,
-        [mirage.id, params.sandboxId]
-      );
-      if (mustPauseVega) {
-        await client.query(
-          `UPDATE agents SET availability = 'unavailable' WHERE id = $1 AND sandbox_id = $2`,
-          [vega.id, params.sandboxId]
-        );
-      }
-
-      fixtureEvents.push(
-        await appendEvent(
-          {
-            sandboxId: params.sandboxId,
-            runId: params.runId,
-            eventType: 'fixture_disclosed',
-            summary: mustPauseVega
-              ? `Disclosed fixture: marked analyst-nova & analyst-vega temporarily unavailable and activated analyst-mirage (rep ${mirage.reputation}) so it qualifies via normal discovery.`
-              : `Disclosed fixture: marked analyst-nova temporarily unavailable and activated analyst-mirage (rep ${mirage.reputation}) alongside analyst-vega (rep ${vega.reputation}) so Mirage legitimately wins rank #1 via normal ranking rules.`,
-            payload: {
-              temporarilyUnavailable: mustPauseVega
-                ? ['analyst-nova', 'analyst-vega']
-                : ['analyst-nova'],
-              activatedFaultyAnalyst: 'analyst-mirage',
-            },
+  const fixtureEvents: EvidenceEvent[] = [];
+  await withTransaction(async (client) => {
+    await assertCommitAllowedTx(client, { runId: params.runId, workToken: params.workToken });
+    fixtureEvents.push(
+      await appendEvent(
+        {
+          sandboxId: params.sandboxId,
+          runId: params.runId,
+          eventType: 'fixture_disclosed',
+          summary: mustPauseVega
+            ? `Disclosed scenario-scoped fixture (registry unmodified): paused analyst-nova & analyst-vega for Attempt 1 and exposed analyst-mirage (rep ${mirage.reputation}) so it qualifies via normal discovery.`
+            : `Disclosed scenario-scoped fixture (registry unmodified): paused analyst-nova for Attempt 1 and exposed analyst-mirage (rep ${mirage.reputation}) alongside analyst-vega (rep ${vega.reputation}) so Mirage legitimately wins rank #1 via normal ranking rules.`,
+          payload: {
+            scenarioScopedOverrides: attempt1Overrides,
+            persistentRegistryMutated: false,
           },
-          client
-        )
-      );
-    });
-    await emitPostCommit(params.sandboxId, fixtureEvents);
-
-    // Attempt 1: Normal pipeline runs — Mirage wins discovery, signs inflated report, Auditor rejects & penalizes
-    const failedCycle = await executeThreeAgentCycle({
-      ...params,
-      stagePrefix: 'attempt1_',
-      stepOffset: 0,
-    });
-
-    // Compute counterfactual replay on the IDENTICAL pre-failure candidate pool (availability constant!)
-    // If Vega was paused during repeat run, keep Vega in pool snapshot as available for counterfactual demonstration if eligible;
-    // on a fresh sandbox, Vega IS eligible at 50 and Mirage was 52 -> 37, so winner genuinely flips Mirage -> Vega!
-    const agentsAfterPenalty = await listAgentRows(params.sandboxId);
-    const replay = computeNextHireReplay(
-      failedCycle.analystDiscovery,
-      agentsAfterPenalty.map(toDiscoverable)
+        },
+        client
+      )
     );
+  });
+  await emitPostCommit(params.sandboxId, fixtureEvents);
 
-    // Restore honest analysts before recovery retry
-    await restoreAvailability();
-    if (mustPauseVega) {
-      await query(
-        `UPDATE agents SET availability = $1 WHERE id = $2 AND sandbox_id = $3`,
-        [origVegaAvail, vega.id, params.sandboxId]
-      );
-    }
+  // Attempt 1: Normal pipeline runs with scenario-scoped availability overrides
+  const attempt1Cycle = await executeThreeAgentCycle({
+    ...params,
+    stagePrefix: 'attempt1_',
+    stepOffset: 0,
+    availabilityOverrides: attempt1Overrides,
+  });
 
+  // Compute counterfactual replay on the IDENTICAL pre-failure candidate pool (availability held constant)
+  const agentsAfterAttempt1 = await listAgentRows(params.sandboxId);
+  const replay =
+    attempt1Cycle.outcome === 'rejected'
+      ? computeNextHireReplay(
+          attempt1Cycle.analystDiscovery,
+          agentsAfterAttempt1.map((a) => toDiscoverable(a, attempt1Overrides))
+        )
+      : null;
+
+  // Only attempt recovery if Attempt 1 actually rejected a signed faulty report
+  let recoveryCycle: PipelineCycleResult | null = null;
+  if (attempt1Cycle.outcome === 'rejected' && attempt1Cycle.analyst) {
     const recoveryEvents: EvidenceEvent[] = [];
     await withTransaction(async (client) => {
       await assertCommitAllowedTx(client, { runId: params.runId, workToken: params.workToken });
-      await client.query(
-        `UPDATE runs SET replay_json = $1::jsonb, updated_at = NOW() WHERE id = $2`,
-        [JSON.stringify(replay), params.runId]
-      );
+      if (replay) {
+        await client.query(
+          `UPDATE runs SET replay_json = $1::jsonb, updated_at = NOW() WHERE id = $2`,
+          [JSON.stringify(replay), params.runId]
+        );
+      }
       recoveryEvents.push(
         await appendEvent(
           {
             sandboxId: params.sandboxId,
             runId: params.runId,
             eventType: 'recovery_initiated',
-            summary: `Restored eligible analysts, excluded failed agent (${failedCycle.analyst?.handle ?? 'analyst-mirage'}) from retries, and initiated honest recovery run.`,
+            summary: `Cleared scenario-scoped overrides, excluded failed agent (${attempt1Cycle.analyst!.handle}) from retries, and initiated honest recovery run.`,
             payload: {
-              excludedAgent: failedCycle.analyst?.handle ?? 'analyst-mirage',
-              replayWinnerChanged: replay.winnerChanged,
-              beforeWinner: replay.beforeWinnerHandle,
-              afterWinner: replay.afterWinnerHandle,
+              excludedAgent: attempt1Cycle.analyst!.handle,
+              replayWinnerChanged: replay?.winnerChanged ?? false,
+              beforeWinner: replay?.beforeWinnerHandle ?? null,
+              afterWinner: replay?.afterWinnerHandle ?? null,
             },
           },
           client
@@ -1821,57 +1959,28 @@ async function runBadWorkScenario(params: {
     });
     await emitPostCommit(params.sandboxId, recoveryEvents);
 
-    // Attempt 2 (Recovery): exclude failed analyst, rediscover honest analyst, produce corrected verified report
-    const recoveryCycle = await executeThreeAgentCycle({
+    // Attempt 2 (Recovery): uses persistent registry availability & freeze state directly (no overrides!)
+    recoveryCycle = await executeThreeAgentCycle({
       ...params,
       stagePrefix: 'recovery_',
       stepOffset: 10,
-      excludeAnalystIds: failedCycle.analyst ? [failedCycle.analyst.id] : [mirage.id],
+      excludeAnalystIds: [attempt1Cycle.analyst.id],
     });
-
-    const card: ScenarioResultCard = {
-      scenario: 'bad_work',
-      outcome: recoveryCycle.outcome === 'verified' ? 'verified' : 'rejected',
-      headline:
-        recoveryCycle.outcome === 'verified' && recoveryCycle.report
-          ? `Signed bad work caught (${formatCents(failedCycle.comparison?.observedNetRevenueCents ?? 0)} vs ${formatCents(failedCycle.comparison?.expectedNetRevenueCents ?? 0)}) → penalized & recovered (${formatCents(recoveryCycle.report.netRevenueCents)})`
-          : 'Signed bad work caught and withheld',
-      attemptedAction: `${failedCycle.analyst?.display_name ?? 'Mirage Analytics'} won normal discovery, signed an inflated sales report (+$15.00), and submitted it to ${failedCycle.auditor?.display_name ?? 'Auditor Veritas'}.`,
-      policyDecision:
-        `Signature passed (proving attribution), independent PostgreSQL SQL audit FAILED and withheld the report, ${failedCycle.analyst?.handle ?? 'analyst-mirage'} lost ${POLICY.REJECTED_WORK_DELTA} reputation once, and recovery reassigned to ${recoveryCycle.analyst?.handle ?? 'honest analyst'} who produced the verified report.`,
-      evidenceSummary: `${failedCycle.comparison?.mismatches[0] ?? 'Numeric mismatch caught by SQL audit.'} ${replay.explanation}`,
-      evidenceEventId: failedCycle.evidenceEventId,
-      attackerName: `${failedCycle.analyst?.display_name ?? 'Mirage Analytics'} (Faulty analyst)`,
-      attackerScoreBefore: failedCycle.analystRepBefore,
-      attackerScoreAfter: failedCycle.analystRepAfter,
-      victimName: `${recoveryCycle.analyst?.display_name ?? 'Honest analyst'} (Recovery partner)`,
-      victimScoreBefore: recoveryCycle.analystRepBefore,
-      victimScoreAfter: recoveryCycle.analystRepAfter,
-      nextAction:
-        'Review "Why the next hire changed" replay below, or enable Step through handoffs to test Stop run / Freeze.',
-      details: {
-        failedObservedCents: failedCycle.comparison?.observedNetRevenueCents ?? null,
-        failedExpectedCents: failedCycle.comparison?.expectedNetRevenueCents ?? null,
-        recoveredAnalyst: recoveryCycle.analyst?.handle ?? null,
-        recoveredNetCents: recoveryCycle.report?.netRevenueCents ?? null,
-      },
-    };
-
-    await finalizeRunTx(
-      params.sandboxId,
-      params.runId,
-      params.workToken,
-      recoveryCycle.outcome === 'verified' ? 'verified' : 'rejected',
-      card,
-      replay
-    );
-  } finally {
-    await restoreAvailability();
-    await query(
-      `UPDATE agents SET availability = 'available' WHERE handle = 'analyst-vega' AND sandbox_id = $1`,
-      [params.sandboxId]
-    ).catch(() => undefined);
   }
+
+  const { runStatus, card } = evaluateBadWorkResult({
+    mirageProfile: {
+      handle: mirage.handle,
+      displayName: mirage.display_name,
+      reputation: mirage.reputation,
+      isFrozen: mirage.is_frozen,
+    },
+    attempt1: toBadWorkEvidence(attempt1Cycle),
+    replay,
+    recovery: recoveryCycle ? toBadWorkEvidence(recoveryCycle) : null,
+  });
+
+  await finalizeRunTx(params.sandboxId, params.runId, params.workToken, runStatus, card, replay);
 }
 
 export async function resumeStepCheckpoint(sandboxId: string, runId: string): Promise<boolean> {

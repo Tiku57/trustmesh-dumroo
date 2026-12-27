@@ -72,6 +72,15 @@ test.describe('TrustMesh end-to-end judge walkthrough', () => {
     // Refresh restores persisted stopped result card
     await page.reload();
     await expect(page.getByTestId('scenario-result-card')).toContainText('Run stopped by human control');
+
+    // 9. P0.3: Human freeze on Mirage Analytics survives Bad work and survives page reload
+    await page.getByLabel('Step through handoffs').uncheck();
+    await page.getByRole('button', { name: 'Freeze Mirage Analytics' }).click();
+    await expect(page.getByRole('button', { name: 'Unfreeze Mirage Analytics' })).toBeVisible();
+    await page.getByRole('button', { name: 'Bad work' }).click();
+    await expect(page.getByTestId('scenario-result-card')).toContainText('prerequisite not met');
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Unfreeze Mirage Analytics' })).toBeVisible();
   });
 
   test('stacks cleanly on mobile viewport without horizontal overflow', async ({ page }) => {

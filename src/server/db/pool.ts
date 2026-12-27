@@ -4,7 +4,18 @@ import { getConfig } from '../config.js';
 let poolInstance: Pool | null = null;
 
 function shouldUseSsl(connectionString: string): boolean {
-  if (connectionString.includes('sslmode=require') || connectionString.includes('ssl=true')) {
+  if (
+    connectionString.includes('sslmode=disable') ||
+    connectionString.includes('ssl=false')
+  ) {
+    return false;
+  }
+  if (
+    connectionString.includes('sslmode=require') ||
+    connectionString.includes('sslmode=verify-full') ||
+    connectionString.includes('sslmode=verify-ca') ||
+    connectionString.includes('ssl=true')
+  ) {
     return true;
   }
   if (connectionString.includes('neon.tech') || connectionString.includes('render.com')) {
@@ -23,7 +34,8 @@ export function getPool(): Pool {
     max: 12,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 8_000,
-    ssl: useSsl ? { rejectUnauthorized: false } : undefined,
+    // Verified TLS using system trust store (compatible with Neon / Render PostgreSQL)
+    ssl: useSsl ? { rejectUnauthorized: true } : undefined,
   });
 
   poolInstance.on('error', (err) => {

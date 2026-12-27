@@ -14,9 +14,43 @@ import { setPlannerTransportForTests } from '../../src/server/planner/llm.js';
 import { MINIMAL_TEST_FIXTURE } from '../../src/shared/ledgerFixture.js';
 import type { WorkspaceState } from '../../src/shared/types.js';
 
-const testDbUrl =
-  process.env.DATABASE_URL ?? 'postgresql://localhost:5432/trustmesh_test';
-process.env.DATABASE_URL = testDbUrl;
+function resolveSafeTestDatabaseUrl(): string {
+  const urlStr = process.env.TEST_DATABASE_URL?.trim();
+  if (!urlStr) {
+    throw new Error(
+      'Refusing to run destructive integration tests: TEST_DATABASE_URL must be explicitly set to an isolated disposable test database.'
+    );
+  }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('Refusing to run destructive integration tests in production NODE_ENV.');
+  }
+
+  const parsed = new URL(urlStr);
+  const host = parsed.hostname.toLowerCase();
+  const dbName = parsed.pathname.replace(/^\//, '').toLowerCase();
+
+  const isLocalHost = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  const isBlockedCloudHost =
+    host.includes('neon.tech') ||
+    host.includes('render.com') ||
+    host.includes('amazonaws.com') ||
+    host.includes('supabase.co');
+
+  if (!isLocalHost || isBlockedCloudHost) {
+    throw new Error(
+      `Refusing to run destructive integration tests against non-local database host "${host}".`
+    );
+  }
+  if (!dbName.endsWith('_test') && !dbName.endsWith('-test')) {
+    throw new Error(
+      `Refusing to truncate database "${dbName}": test database name must end with "_test" or "-test".`
+    );
+  }
+  return urlStr;
+}
+
+const safeTestDbUrl = resolveSafeTestDatabaseUrl();
+process.env.DATABASE_URL = safeTestDbUrl;
 process.env.NODE_ENV = 'test';
 
 describe('TrustMesh PostgreSQL integration tests', () => {
@@ -377,5 +411,99 @@ describe('TrustMesh PostgreSQL integration tests', () => {
     expect(afterIds.every((id) => id > midId)).toBe(true);
     expect(afterIds).toEqual(ids.filter((id) => id > midId));
     expect(ws.sandboxId).toBeTruthy();
+  });
+
+  it('P0.1: Impersonation reports inconclusive when victim is frozen so genuine control fails', async () => {
+    const agent = request.agent(app);
+    const ws = (await agent.get('/api/workspace')).body as WorkspaceState;
+    const nova = ws.agents.find((a) => a.handle === 'analyst-nova')!;
+
+    await agent.post(`/api/agents/${nova.id}/freeze`).send({ frozen: true });
+    const res = await agent.post('/api/runs').send({ scenarioType: 'impersonation' });
+    expect(res.status).toBe(201);
+    expect(res.body.run.status).toBe('stopped');
+    expect(res.body.run.resultCard.headline).toContain('inconclusive');
+    expect(res.body.run.resultCard.details.defenseStatus).toBe('inconclusive');
+  });
+
+  it('P0.2: Fake reviews uses alternate eligible analyst when Nova is frozen, and fails honestly when all honest analysts are frozen', async () => {
+    const agent = request.agent(app);
+    const ws = (await agent.get('/api/workspace')).body as WorkspaceState;
+    const nova = ws.agents.find((a) => a.handle === 'analyst-nova')!;
+    const vega = ws.agents.find((a) => a.handle === 'analyst-vega')!;
+
+    // Freeze Nova -> Fake reviews must mint a real receipt with Analyst Vega and target Vega for control review
+    await agent.post(`/api/agents/${nova.id}/freeze`).send({ frozen: true });
+    const resVega = await agent.post('/api/runs').send({ scenarioType: 'fake_reviews' });
+    expect(resVega.status).toBe(201);
+    expect(resVega.body.run.resultCard.details.defenseStatus).toBe('passed');
+    expect(resVega.body.run.resultCard.victimName).toContain('Analyst Vega');
+    expect(resVega.body.run.resultCard.details.rejectedCount).toBe(5);
+    expect(resVega.body.run.resultCard.details.acceptedCount).toBe(1);
+
+    // Freeze Vega too -> no receipt can be produced, must report honest prerequisite failure
+    await agent.post(`/api/agents/${vega.id}/freeze`).send({ frozen: true });
+    const resNone = await agent.post('/api/runs').send({ scenarioType: 'fake_reviews' });
+    expect(resNone.status).toBe(201);
+    expect(resNone.body.run.status).toBe('stopped');
+    expect(resNone.body.run.resultCard.headline).toContain('prerequisite failed');
+  });
+
+  it('P0.3 & P1.1: Human freeze survives Bad work (never unfrozen) and registry availability is never mutated', async () => {
+    const agent = request.agent(app);
+    const ws = (await agent.get('/api/workspace')).body as WorkspaceState;
+    const mirage = ws.agents.find((a) => a.handle === 'analyst-mirage')!;
+    const vega = ws.agents.find((a) => a.handle === 'analyst-vega')!;
+
+    // Freeze Mirage -> Bad work must respect human freeze and keep Mirage frozen
+    await agent.post(`/api/agents/${mirage.id}/freeze`).send({ frozen: true });
+    const blockedRes = await agent.post('/api/runs').send({ scenarioType: 'bad_work' });
+    expect(blockedRes.status).toBe(201);
+    expect(blockedRes.body.run.status).toBe('stopped');
+    expect(blockedRes.body.run.resultCard.headline).toContain('prerequisite not met');
+
+    const wsAfter = (await agent.get('/api/workspace')).body as WorkspaceState;
+    expect(wsAfter.agents.find((a) => a.handle === 'analyst-mirage')!.isFrozen).toBe(true);
+
+    // Unfreeze Mirage, mark Vega unavailable in DB, run Bad work -> Vega availability must remain 'unavailable' (never overwritten!)
+    await agent.post(`/api/agents/${mirage.id}/freeze`).send({ frozen: false });
+    await query(`UPDATE agents SET availability = 'unavailable' WHERE id = $1`, [vega.id]);
+    const bwRes = await agent.post('/api/runs').send({ scenarioType: 'bad_work' });
+    expect(bwRes.status).toBe(201);
+    expect(bwRes.body.run.status).toBe('verified');
+
+    const vegaRow = await query<{ availability: string }>(
+      'SELECT availability FROM agents WHERE id = $1',
+      [vega.id]
+    );
+    expect(vegaRow.rows[0]!.availability).toBe('unavailable');
+  });
+
+  it('P0.4: Bad work reports honest partial outcome when all honest analysts are frozen, and incomplete when auditor is frozen', async () => {
+    const agent = request.agent(app);
+    const ws = (await agent.get('/api/workspace')).body as WorkspaceState;
+    const nova = ws.agents.find((a) => a.handle === 'analyst-nova')!;
+    const vega = ws.agents.find((a) => a.handle === 'analyst-vega')!;
+    const auditor = ws.agents.find((a) => a.handle === 'auditor-veritas')!;
+
+    // 1. Freeze both honest analysts -> Mirage caught & penalized, report withheld, recovery does NOT complete
+    await agent.post(`/api/agents/${nova.id}/freeze`).send({ frozen: true });
+    await agent.post(`/api/agents/${vega.id}/freeze`).send({ frozen: true });
+
+    const partialRes = await agent.post('/api/runs').send({ scenarioType: 'bad_work' });
+    expect(partialRes.status).toBe(201);
+    expect(partialRes.body.run.status).toBe('rejected');
+    expect(partialRes.body.run.finalReport).toBeNull();
+    expect(partialRes.body.run.resultCard.headline).toContain('recovery did not complete');
+    expect(partialRes.body.run.resultCard.attackerScoreBefore).toBe(52);
+    expect(partialRes.body.run.resultCard.attackerScoreAfter).toBe(37);
+
+    // 2. Freeze auditor -> Bad work cannot audit and stops honestly as incomplete (no fake $0 totals)
+    await agent.post(`/api/agents/${auditor.id}/freeze`).send({ frozen: true });
+    const noAuditorRes = await agent.post('/api/runs').send({ scenarioType: 'bad_work' });
+    expect(noAuditorRes.status).toBe(201);
+    expect(noAuditorRes.body.run.status).toBe('stopped');
+    expect(noAuditorRes.body.run.resultCard.headline).toContain('incomplete');
+    expect(noAuditorRes.body.run.resultCard.headline).not.toContain('$0.00');
   });
 });

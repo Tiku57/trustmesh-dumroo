@@ -26,6 +26,7 @@ jobs:
 
     env:
       DATABASE_URL: postgresql://trustmesh:trustmesh_ci_password@127.0.0.1:5432/trustmesh_test
+      TEST_DATABASE_URL: postgresql://trustmesh:trustmesh_ci_password@127.0.0.1:5432/trustmesh_test
       SESSION_SECRET: ci-session-secret-0123456789abcdef0123456789abcdef
       KEY_ENCRYPTION_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
       NODE_ENV: test
