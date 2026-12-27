@@ -1,6 +1,6 @@
 # TrustMesh Demo Video Shot List & Narration (~95 seconds)
 
-Recorded directly from the running production build (`submission/TrustMesh-Demo.mp4`, 1280×760 H.264 with legible on-screen captions, zero credentials shown):
+Recorded directly from the running production build (`submission/TrustMesh-Demo.webm`, 81s, 1280×760 VP9 WebM with legible on-screen captions, zero credentials shown):
 
 1. **0:00–0:06 · Intro (`1 / 8`)**: Opens directly into the populated TrustMesh workspace with headline *"Can three agents produce a report you can trust?"* and all action controls visible above the fold in an isolated visitor sandbox.
 2. **0:06–0:13 · Agent Profiles (`2 / 8`)**: Scrolls to the Agent Identities roster showing owners, capabilities, permitted actions, Ed25519 key fingerprints, completed jobs, reputation history, Freeze buttons, and separately labeled sandbox attackers.
@@ -12,4 +12,4 @@ Recorded directly from the running production build (`submission/TrustMesh-Demo.
 8. **1:10–1:30 · Human Control (`8 / 8`)**: Checks **Step through handoffs**, runs a report to pause at a real backend checkpoint, clicks **Stop run**, and reloads the browser to prove the persisted stopped state remains intact with zero late commits.
 
 ## Upload Step for Submission Form
-Upload `submission/TrustMesh-Demo.mp4` to Google Drive (set sharing to **"Anyone with the link — Viewer"**) or Loom/YouTube Unlisted, verify playback in a signed-out/incognito window, and paste that shareable URL into the **Demo video** field.
+Upload `submission/TrustMesh-Demo.webm` to Google Drive (set sharing to **"Anyone with the link — Viewer"**) or Loom/YouTube Unlisted, verify playback in a signed-out/incognito window, and paste that shareable URL into the **Demo video** field.

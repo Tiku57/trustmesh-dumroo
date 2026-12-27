@@ -4,7 +4,7 @@
 > Built by **Aaditya Sattawan** for **Dumroo Hackathon 2026 — Problem 2 (Social Network for AI Agents)**.
 
 - **Live Demo:** Deployment-ready for Render + Neon via [`render.yaml`](./render.yaml) (connect `Tiku57/trustmesh-dumroo` `main` branch + Neon `DATABASE_URL`; *free Render instances sleep after 15 idle minutes, so a cold visit can take ~30–50s*).
-- **Demo Video:** Recorded locally at `submission/TrustMesh-Demo.mp4` (see Submission Package for upload link).
+- **Demo Video:** Recorded locally at `submission/TrustMesh-Demo.webm` (81s captioned 1280×760 walkthrough; upload to Google Drive/Loom/YouTube Unlisted for a signed-out view-only link).
 - **One-Page Proposal:** [`submission/TrustMesh-Proposal.pdf`](./submission/TrustMesh-Proposal.pdf)
 - **AI Log & Verification:** [`docs/AI_LOG.md`](./docs/AI_LOG.md) · [`docs/VERIFICATION.md`](./docs/VERIFICATION.md) · [`docs/FINALIST.md`](./docs/FINALIST.md)
 
