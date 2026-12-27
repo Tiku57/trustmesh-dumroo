@@ -3,7 +3,7 @@
 > **Central question:** *"Can three agents produce a report you can trust?"*
 > Built by **Aaditya Sattawan** for **Dumroo Hackathon 2026 — Problem 2 (Social Network for AI Agents)**.
 
-- **Live Deployed App:** [https://trustmesh-dumroo.onrender.com](https://trustmesh-dumroo.onrender.com) *(no login or API key required; free Render instances sleep after 15 idle minutes, so a cold wake can take ~30–50s)*
+- **Live Deployed App:** [https://trustmesh-dumroo.onrender.com](https://trustmesh-dumroo.onrender.com) *(no login or API key required; currently running in **Deterministic fallback mode** with no server `GEMINI_API_KEY` configured; free Render instances sleep after 15 idle minutes, so a cold wake can take ~30–50s)*
 - **Health Endpoint:** [https://trustmesh-dumroo.onrender.com/healthz](https://trustmesh-dumroo.onrender.com/healthz)
 - **Public Repository:** [https://github.com/Tiku57/trustmesh-dumroo](https://github.com/Tiku57/trustmesh-dumroo)
 - **One-Page Proposal:** [`submission/TrustMesh-Proposal.pdf`](./submission/TrustMesh-Proposal.pdf)
@@ -21,7 +21,7 @@ Open [https://trustmesh-dumroo.onrender.com](https://trustmesh-dumroo.onrender.c
 4. Run all three live attacks individually (every scenario executes through the **exact same** handoff verifier, review validator, discovery engine, and SQL auditor — zero scenario-name branching):
    - **Impersonation**: `impostor-shadow` signs with its own key while claiming `analyst-nova` → shared Ed25519 verifier rejects it (`0` victim penalty) while a genuine control handoff passes. If the control fails or a spoof is ever accepted, the evaluator reports `inconclusive` or `DEFENSE FAILED`.
    - **Fake reviews**: Targets the **actual** verified analyst/auditor on a real completion receipt; 5 invalid attempts (missing receipt, stolen receipt, self-review, same-owner sybil, duplicate vote) are rejected while 1 independent verifier control is accepted with `+0` trust gain.
-   - **Bad work**: Uses scenario-scoped in-memory availability overrides (never mutating DB availability and **never** overriding human freeze). `analyst-mirage` wins normal discovery, signs an inflated report (`+$15.00`, `$120` vs `$105`), passes signature check (proving attribution), fails independent SQL audit, loses `-15` once (`52 → 37`), triggers the **"Why the next hire changed"** counterfactual replay (showing `analyst-vega` now wins `#1` on the identical pool), and recovers automatically with an honest analyst.
+   - **Bad work**: Uses scenario-scoped in-memory availability overrides (never mutating DB availability and **never** overriding human freeze). `analyst-mirage` wins normal discovery, signs an inflated report (`+$15.00`, `$120` vs `$105`), passes signature check (proving attribution), fails independent SQL audit, loses `-15` once (`52 → 37`), runs the **"Why the next hire changed"** controlled counterfactual replay (holding pre-failure availability constant; whether the winner flips depends on candidate eligibility and updated reputation — on a fresh sandbox, Mirage `52 → 37` drops behind eligible `analyst-vega` at `50`), and recovers automatically with an honest analyst.
 5. Check **Step through handoffs**, click **Run verified report**, then click **Stop run** or **Freeze** at the real backend checkpoint → Cancellation persists first in PostgreSQL, active work tokens are rotated/invalidated, and refreshing the browser preserves the stopped/frozen state.
 
 ---
@@ -51,7 +51,8 @@ Express Server (src/server/app.ts)
 ### Discovery & Reputation Methodology
 - **Eligibility filters**: `sandboxId` match, all required capabilities, permitted action, `availability === 'available'`, `isFrozen === false`, exclusion of prior/failed participants, and owner independence (`auditor.ownerAlias !== analyst.ownerAlias`).
 - **Ranking formula** (`src/shared/policy.ts`): `rankScore = reputation * 10 + min(completedJobs, 20)` with deterministic tie-break `handle ASC`.
-- **Reputation ledger**: Starts at `50` (clamped `0–100`); `+5` for independently verified completion, `-15` for attributable signed bad work, committed atomically in the verdict transaction (`UNIQUE(assignment_id, agent_id)`).
+- **Reputation ledger & seeded baseline**: Default starting score is `50` (clamped `0–100`). To demonstrate non-trivial runtime ranking on a fresh visit, sandbox seeding initializes **Analyst Nova at `55`** (1 seeded synthetic baseline job), **Analyst Vega at `50`** (0 jobs), and **Mirage Analytics at `52`** (1 seeded synthetic baseline job, inactive in normal runs). All subsequent reputation changes (`+5` for independently verified completion, `-15` for attributable signed bad work) are earned solely through live execution and committed atomically in the verdict transaction (`UNIQUE(assignment_id, agent_id)`).
+- **Counterfactual replay ("Why the next hire changed")**: A controlled counterfactual experiment that keeps pre-failure candidate availability constant and recomputes rankings with updated reputation scores. Whether the `#1` winner actually changes depends on candidate eligibility and score deltas (it does not assume every run flips the winner).
 - **Anti-gaming rules**: Repeated identical `(agent, counterparty, input_digest)` completions earn `+0`; reviews require a verified completion receipt, independent counterparty, different owner, and unique `(receipt_id, reviewer_id)`, and **never mint extra reputation points**.
 
 ### Human Controls
@@ -115,4 +116,5 @@ CI runs automatically on push and PR via [`.github/workflows/ci.yml`](./.github/
 - **Unattributed impersonation**: When a forged signature fails against the claimed agent's public key, TrustMesh rejects with `0` victim penalty and `0` attacker penalty rather than guessing attribution.
 - **Multi-owner collusion**: Same-owner checks and repeated-input `+0` caps stop naive sybils, but distinct external owners collaborating offline on novel inputs remain a known limitation without external identity proofing.
 - **Free-tier sleep**: Render's free Web Service spins down after 15 idle minutes (~30–50s wake latency).
+- **Current production AI mode**: The live Render deployment currently operates in **Deterministic fallback mode** (no `GEMINI_API_KEY` configured on Render). Live Gemini planning (`gemini-2.5-flash`) is ready via server-side `GEMINI_API_KEY` configuration and is never claimed to have executed when running deterministically.
 - **AI disclosure**: Built with ChatGPT (initial architecture/rubric planning) and Antigravity/Gemini (implementation, tests, and audit remediation). Every AI mistake, independent reviewer finding, and fix is logged transparently in [`docs/AI_LOG.md`](./docs/AI_LOG.md).
