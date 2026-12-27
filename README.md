@@ -95,7 +95,7 @@ Open `http://127.0.0.1:3000`. Health readiness is served at `GET /healthz`.
 ## Automated Tests
 
 ```bash
-# Typecheck + Lint + 48 Vitest tests (31 unit + 17 PostgreSQL integration) + Production Build
+# Typecheck + Lint + 65 Vitest tests (47 unit + 18 PostgreSQL integration) + Production Build
 TEST_DATABASE_URL=postgresql://localhost:5432/trustmesh_test npm run verify:all
 
 # Playwright browser end-to-end suite (local production build)
