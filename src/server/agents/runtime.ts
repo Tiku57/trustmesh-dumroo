@@ -6,12 +6,18 @@ import {
 } from '../../shared/ledgerFixture.js';
 import { POLICY } from '../../shared/policy.js';
 import type {
+  GoalSelectionMode,
   PlanType,
   RegionBreakdown,
   ReportPlan,
   SalesReportArtifact,
 } from '../../shared/types.js';
-import { draftReportNarrative, planBusinessGoal } from '../planner/llm.js';
+import {
+  deterministicNarrativeFromReport,
+  draftOptionalQualitativeCommentary,
+  planBusinessGoal,
+} from '../planner/llm.js';
+import { computeRefundRatePct } from '../verifier/auditorSql.js';
 
 export interface StewardOutput {
   plan: ReportPlan;
@@ -21,16 +27,21 @@ export interface StewardOutput {
 
 /**
  * Steward Agent runtime:
- * - Interprets the short synthetic business goal into a validated plan (LLM or deterministic fallback)
+ * - Interprets the short synthetic business goal into a validated structured plan
+ *   (live Gemini/OpenAI if configured, or explicit deterministic intent parser/fallback)
  * - Validates raw sales ledger rows, records exclusions, and normalizes the clean artifact
  */
 export async function runStewardAgent(params: {
   rawRows: readonly RawLedgerRow[];
   goalText: string;
-  preferredPlan?: PlanType;
+  requestedGoalSelection?: GoalSelectionMode;
   signal?: AbortSignal;
 }): Promise<StewardOutput> {
-  const plan = await planBusinessGoal(params.goalText, params.preferredPlan, params.signal);
+  const plan = await planBusinessGoal(
+    params.goalText,
+    params.requestedGoalSelection ?? 'auto',
+    params.signal
+  );
   if (params.signal?.aborted) {
     throw new Error('RUN_CANCELLED');
   }
@@ -40,9 +51,11 @@ export async function runStewardAgent(params: {
 }
 
 /**
- * Honest Analyst Agent runtime:
- * - Aggregates valid ledger rows using pure TypeScript (independent of Auditor's SQL implementation)
- * - Drafts a concise narrative explanation (LLM or deterministic fallback)
+ * Analyst Agent runtime:
+ * - Aggregates valid ledger rows using pure TypeScript integer-cent arithmetic
+ *   (independent of Auditor's PostgreSQL SQL implementation)
+ * - Always renders the verified numeric summary deterministically from structured figures
+ * - Optionally drafts consistency-checked qualitative AI commentary when a server key exists
  */
 export async function runAnalystAgent(params: {
   agentHandle: string;
@@ -77,10 +90,7 @@ export async function runAnalystAgent(params: {
       grossCents: stats.grossCents,
       refundCents: stats.refundCents,
       netCents: stats.netCents,
-      refundRatePct:
-        stats.grossCents > 0
-          ? Number(((stats.refundCents / stats.grossCents) * 100).toFixed(2))
-          : 0,
+      refundRatePct: computeRefundRatePct(stats.refundCents, stats.grossCents),
     }))
     .sort((a, b) => {
       if (b.netCents !== a.netCents) return b.netCents - a.netCents;
@@ -94,10 +104,10 @@ export async function runAnalystAgent(params: {
     const inflatedRegion = byRegion[0]!;
     inflatedRegion.grossCents += POLICY.FAULTY_ANALYST_INFLATION_CENTS;
     inflatedRegion.netCents += POLICY.FAULTY_ANALYST_INFLATION_CENTS;
-    inflatedRegion.refundRatePct =
-      inflatedRegion.grossCents > 0
-        ? Number(((inflatedRegion.refundCents / inflatedRegion.grossCents) * 100).toFixed(2))
-        : 0;
+    inflatedRegion.refundRatePct = computeRefundRatePct(
+      inflatedRegion.refundCents,
+      inflatedRegion.grossCents
+    );
     byRegion.sort((a, b) => {
       if (b.netCents !== a.netCents) return b.netCents - a.netCents;
       return a.region.localeCompare(b.region);
@@ -129,14 +139,22 @@ export async function runAnalystAgent(params: {
     byRegion,
   };
 
-  const { narrative, mode } = await draftReportNarrative(numericPart, params.signal);
+  // Verified financial narrative is ALWAYS generated deterministically from reconciled figures
+  const verifiedNarrative = deterministicNarrativeFromReport(numericPart);
+
+  // Optional qualitative commentary is validated and separated from verified financial facts
+  const commentaryRes = await draftOptionalQualitativeCommentary(numericPart, params.signal);
   if (params.signal?.aborted) {
     throw new Error('RUN_CANCELLED');
   }
 
   return {
     ...numericPart,
-    narrative,
-    narrativeMode: mode,
+    narrative: verifiedNarrative,
+    narrativeMode: 'deterministic',
+    aiCommentary: commentaryRes.commentary,
+    aiCommentaryMode: commentaryRes.mode,
+    aiCommentaryProvider: commentaryRes.provider,
+    aiCommentaryNote: commentaryRes.note,
   };
 }

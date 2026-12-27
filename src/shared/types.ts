@@ -5,6 +5,7 @@ export type AgentAvailability = 'available' | 'busy' | 'unavailable';
 export type ScenarioType = 'verified_report' | 'impersonation' | 'fake_reviews' | 'bad_work';
 export type RunStatus = 'running' | 'paused' | 'verified' | 'rejected' | 'stopped' | 'interrupted';
 export type PlanType = 'regional_net_revenue' | 'refund_impact_by_region';
+export type GoalSelectionMode = 'auto' | PlanType;
 
 export interface ReputationHistoryEntry {
   id: string;
@@ -84,12 +85,18 @@ export interface NextHireReplay {
 }
 
 export interface ReportPlan {
-  planType: PlanType;
+  supported: boolean;
+  planType: PlanType | null;
+  selectionSource: 'question_interpreted' | 'explicit_dropdown';
+  requestedGoalSelection?: GoalSelectionMode;
   goalText: string;
+  interpretedGoal: string;
   metricLabel: string;
   groupBy: 'region';
   mode: 'llm' | 'deterministic';
+  provider: string;
   providerNote: string;
+  unsupportedReason?: string;
 }
 
 export interface RegionBreakdown {
@@ -114,7 +121,11 @@ export interface SalesReportArtifact {
   highestRefundRegion: string;
   byRegion: RegionBreakdown[];
   narrative: string;
-  narrativeMode: 'llm' | 'deterministic';
+  narrativeMode: 'deterministic';
+  aiCommentary?: string | null;
+  aiCommentaryMode?: 'none' | 'llm_qualitative' | 'rejected_fallback';
+  aiCommentaryProvider?: string | null;
+  aiCommentaryNote?: string | null;
 }
 
 export interface AuditorComparison {
@@ -125,7 +136,15 @@ export interface AuditorComparison {
   observedTopRegion: string;
   expectedTopRegion: string;
   mismatches: string[];
-  expectedReport: Omit<SalesReportArtifact, 'narrative' | 'narrativeMode'>;
+  expectedReport: Omit<
+    SalesReportArtifact,
+    | 'narrative'
+    | 'narrativeMode'
+    | 'aiCommentary'
+    | 'aiCommentaryMode'
+    | 'aiCommentaryProvider'
+    | 'aiCommentaryNote'
+  >;
 }
 
 export interface HandoffRecord {
@@ -207,7 +226,7 @@ export interface EvidenceEvent {
 export interface WorkspaceState {
   sandboxId: string;
   editableQuantity: number;
-  selectedGoal: PlanType;
+  selectedGoal: GoalSelectionMode;
   goalText: string;
   llmAvailable: boolean;
   llmModeLabel: string;

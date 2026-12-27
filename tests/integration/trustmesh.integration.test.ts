@@ -255,7 +255,9 @@ describe('TrustMesh PostgreSQL integration tests', () => {
     // Now resolve the deliberately pending dependency AFTER cancellation
     releasePending(
       JSON.stringify({
+        supported: true,
         planType: 'regional_net_revenue',
+        interpretedGoal: 'Late response after stop.',
         metricLabel: 'Late response after stop',
       })
     );
@@ -505,5 +507,100 @@ describe('TrustMesh PostgreSQL integration tests', () => {
     expect(noAuditorRes.body.run.status).toBe('stopped');
     expect(noAuditorRes.body.run.resultCard.headline).toContain('incomplete');
     expect(noAuditorRes.body.run.resultCard.headline).not.toContain('$0.00');
+  });
+
+  it('P1.2: Typed refund question resolves refund_impact_by_region, updates resolved plan digest, and rejects unsupported questions honestly', async () => {
+    const agent = request.agent(app);
+    await agent.get('/api/workspace');
+
+    // 1. Default revenue question -> regional_net_revenue, Nova 55 -> 60
+    const revRes = await agent.post('/api/runs').send({
+      scenarioType: 'verified_report',
+      selectedGoal: 'auto',
+      goalText: 'Which region generated the highest net sales revenue?',
+    });
+    expect(revRes.status).toBe(201);
+    expect(revRes.body.run.status).toBe('verified');
+    expect(revRes.body.run.plan.planType).toBe('regional_net_revenue');
+    expect(revRes.body.run.finalReport.planType).toBe('regional_net_revenue');
+
+    const wsAfterRev = (await agent.get('/api/workspace')).body as WorkspaceState;
+    expect(wsAfterRev.agents.find((a) => a.handle === 'analyst-nova')!.reputation).toBe(60);
+
+    // 2. Typed refund question on same ledger -> refund_impact_by_region (distinct resolved plan digest -> Nova 60 -> 65!)
+    const refRes = await agent.post('/api/runs').send({
+      scenarioType: 'verified_report',
+      selectedGoal: 'auto',
+      goalText: 'Show refund rates and refund impact across regions',
+    });
+    expect(refRes.status).toBe(201);
+    expect(refRes.body.run.status).toBe('verified');
+    expect(refRes.body.run.plan.planType).toBe('refund_impact_by_region');
+    expect(refRes.body.run.finalReport.planType).toBe('refund_impact_by_region');
+    expect(refRes.body.run.finalReport.narrative).toContain('Highest refund impact is in West');
+
+    const wsAfterRef = (await agent.get('/api/workspace')).body as WorkspaceState;
+    expect(wsAfterRef.agents.find((a) => a.handle === 'analyst-nova')!.reputation).toBe(65);
+
+    // 3. Re-phrased refund question resolving to the SAME plan on same ledger -> +0 anti-farming cap!
+    const refRepeat = await agent.post('/api/runs').send({
+      scenarioType: 'verified_report',
+      selectedGoal: 'auto',
+      goalText: 'Which region has the worst returns and refunds?',
+    });
+    expect(refRepeat.status).toBe(201);
+    expect(refRepeat.body.run.plan.planType).toBe('refund_impact_by_region');
+    const wsAfterRefRepeat = (await agent.get('/api/workspace')).body as WorkspaceState;
+    expect(wsAfterRefRepeat.agents.find((a) => a.handle === 'analyst-nova')!.reputation).toBe(65);
+
+    // 4. Unsupported question -> stops cleanly, zero report, zero score change
+    const unsupRes = await agent.post('/api/runs').send({
+      scenarioType: 'verified_report',
+      selectedGoal: 'auto',
+      goalText: 'Predict Q4 stock prices for our competitors',
+    });
+    expect(unsupRes.status).toBe(201);
+    expect(unsupRes.body.run.status).toBe('stopped');
+    expect(unsupRes.body.run.plan.supported).toBe(false);
+    expect(unsupRes.body.run.plan.planType).toBeNull();
+    expect(unsupRes.body.run.finalReport).toBeNull();
+    expect(unsupRes.body.run.handoffs).toHaveLength(0);
+    expect(unsupRes.body.run.resultCard.headline).toContain('unsupported business question');
+  });
+
+  it('P1.1 & P1.4: Live AI planning works when model returns valid plan, while contradictory AI commentary is discarded in favor of verified deterministic summary', async () => {
+    const agent = request.agent(app);
+    await agent.get('/api/workspace');
+
+    let callIdx = 0;
+    setPlannerTransportForTests(async () => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        return JSON.stringify({
+          supported: true,
+          planType: 'refund_impact_by_region',
+          interpretedGoal: 'Evaluate refund totals and refund rate by region.',
+          metricLabel: 'Regional refund impact',
+        });
+      }
+      // Return contradictory commentary claiming fake $999.00 and wrong top region
+      return JSON.stringify({
+        commentary: 'West is the top region with $999.00 in verified net revenue.',
+      });
+    });
+
+    const res = await agent.post('/api/runs').send({
+      scenarioType: 'verified_report',
+      selectedGoal: 'auto',
+      goalText: 'Check where refunds are concentrated',
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.run.status).toBe('verified');
+    expect(res.body.run.plan.mode).toBe('llm');
+    expect(res.body.run.plan.planType).toBe('refund_impact_by_region');
+    expect(res.body.run.finalReport.narrativeMode).toBe('deterministic');
+    expect(res.body.run.finalReport.narrative).toContain('$105.00');
+    expect(res.body.run.finalReport.aiCommentary).toBeNull();
+    expect(res.body.run.finalReport.aiCommentaryMode).toBe('rejected_fallback');
   });
 });

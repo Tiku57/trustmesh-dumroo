@@ -57,7 +57,7 @@ async function createFreshSandbox(res: Response, note?: string): Promise<string>
     await client.query(
       `
       INSERT INTO sandboxes (id, session_token_hash, editable_quantity, selected_goal, goal_text)
-      VALUES ($1, $2, 2, 'regional_net_revenue', 'Compute net revenue by region and identify the top region.')
+      VALUES ($1, $2, 2, 'auto', 'Compute net revenue by region and identify the top region.')
       `,
       [sandboxId, tokenHash]
     );

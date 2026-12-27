@@ -1,4 +1,4 @@
-import type { PlanType, ScenarioType, WorkspaceState } from '../shared/types.js';
+import type { GoalSelectionMode, ScenarioType, WorkspaceState } from '../shared/types.js';
 
 async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -23,7 +23,7 @@ export function fetchWorkspace(): Promise<WorkspaceState> {
 
 export function updateSandboxSettings(payload: {
   editableQuantity?: number;
-  selectedGoal?: PlanType;
+  selectedGoal?: GoalSelectionMode;
   goalText?: string;
 }): Promise<WorkspaceState> {
   return apiRequest<WorkspaceState>('/api/sandbox/settings', {
@@ -43,7 +43,7 @@ export function startScenario(payload: {
   scenarioType: ScenarioType;
   stepMode?: boolean;
   quantityOverride?: number;
-  selectedGoal?: PlanType;
+  selectedGoal?: GoalSelectionMode;
   goalText?: string;
 }): Promise<{ runId: string; workspace: WorkspaceState }> {
   return apiRequest<{ runId: string; workspace: WorkspaceState }>('/api/runs', {

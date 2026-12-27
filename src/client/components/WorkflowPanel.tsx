@@ -1,19 +1,20 @@
 import React, { useState } from 'react';
 import { formatCents, type RawLedgerRow } from '../../shared/ledgerFixture.js';
 import { POLICY } from '../../shared/policy.js';
-import type { PlanType, RunSummary } from '../../shared/types.js';
+import type { GoalSelectionMode, PlanType, RunSummary } from '../../shared/types.js';
 
 interface WorkflowPanelProps {
   editableQuantity: number;
-  selectedGoal: PlanType;
+  selectedGoal: GoalSelectionMode;
   goalText: string;
+  onGoalDraftChange: (nextGoal: GoalSelectionMode, nextText: string) => void;
   inclusionRules: readonly string[];
   ledgerPreview: RawLedgerRow[];
   activeRun: RunSummary | null;
   busy: boolean;
   onSaveAndRun: (params: {
     editableQuantity: number;
-    selectedGoal: PlanType;
+    selectedGoal: GoalSelectionMode;
     goalText: string;
   }) => void;
 }
@@ -27,6 +28,7 @@ export function WorkflowPanel({
   editableQuantity,
   selectedGoal,
   goalText,
+  onGoalDraftChange,
   inclusionRules,
   ledgerPreview,
   activeRun,
@@ -34,7 +36,7 @@ export function WorkflowPanel({
   onSaveAndRun,
 }: WorkflowPanelProps) {
   const [qtyInput, setQtyInput] = useState(String(editableQuantity));
-  const [goalChoice, setGoalChoice] = useState<PlanType>(selectedGoal);
+  const [goalChoice, setGoalChoice] = useState<GoalSelectionMode>(selectedGoal);
   const [questionText, setQuestionText] = useState(goalText);
   const [qtyError, setQtyError] = useState<string | null>(null);
 
@@ -73,7 +75,9 @@ export function WorkflowPanel({
     onSaveAndRun({
       editableQuantity: validQty,
       selectedGoal: goalChoice,
-      goalText: questionText.trim() || PRESET_GOALS[goalChoice],
+      goalText:
+        questionText.trim() ||
+        (goalChoice === 'auto' ? PRESET_GOALS.regional_net_revenue : PRESET_GOALS[goalChoice]),
     });
   };
 
@@ -119,7 +123,9 @@ export function WorkflowPanel({
           <div className="form-field">
             <label htmlFor="report-plan-select">Business goal plan</label>
             <span id="report-plan-hint" className="field-hint">
-              Two supported deterministic/LLM metric plans
+              {goalChoice === 'auto'
+                ? 'Steward interprets the typed question below into a validated plan'
+                : 'Explicit dropdown plan is authoritative over free-text wording'}
             </span>
             <select
               id="report-plan-select"
@@ -127,20 +133,23 @@ export function WorkflowPanel({
               aria-describedby="report-plan-hint"
               value={goalChoice}
               onChange={(e) => {
-                const next = e.target.value as PlanType;
+                const next = e.target.value as GoalSelectionMode;
+                const nextText = next !== 'auto' ? PRESET_GOALS[next] : questionText;
                 setGoalChoice(next);
-                setQuestionText(PRESET_GOALS[next]);
+                setQuestionText(nextText);
+                onGoalDraftChange(next, nextText);
               }}
             >
-              <option value="regional_net_revenue">Net revenue by region &amp; top region</option>
-              <option value="refund_impact_by_region">Refund impact &amp; net vs gross by region</option>
+              <option value="auto">Interpret from question (Steward)</option>
+              <option value="regional_net_revenue">Explicit: Net revenue by region &amp; top region</option>
+              <option value="refund_impact_by_region">Explicit: Refund impact &amp; net vs gross by region</option>
             </select>
           </div>
 
           <div className="form-field form-field-wide">
             <label htmlFor="goal-question">Short synthetic question</label>
             <span id="goal-question-hint" className="field-hint">
-              Parsed by Steward (no personal data)
+              Editing this text switches plan mode to Steward interpretation (no personal data)
             </span>
             <input
               id="goal-question"
@@ -149,7 +158,11 @@ export function WorkflowPanel({
               maxLength={POLICY.MAX_GOAL_LENGTH}
               aria-describedby="goal-question-hint"
               value={questionText}
-              onChange={(e) => setQuestionText(e.target.value)}
+              onChange={(e) => {
+                setQuestionText(e.target.value);
+                setGoalChoice('auto');
+                onGoalDraftChange('auto', e.target.value);
+              }}
             />
           </div>
 
@@ -222,13 +235,48 @@ export function WorkflowPanel({
           </div>
 
           {activeRun.plan && (
-            <p className="control-hint" style={{ marginBlockStart: 0 }}>
-              <strong>Plan:</strong> {activeRun.plan.metricLabel} ·{' '}
-              <span className="status-pill status-neutral">
-                {activeRun.plan.mode === 'llm' ? 'Model-assisted' : 'Deterministic mode'}
-              </span>{' '}
-              ({activeRun.plan.providerNote})
-            </p>
+            <div
+              className="result-field"
+              style={{ marginBlockEnd: '0.85rem' }}
+              data-testid="steward-plan-summary"
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                  marginBlockEnd: '0.35rem',
+                }}
+              >
+                <strong>Steward planning decision</strong>
+                <span className="status-pill status-neutral">
+                  {activeRun.plan.mode === 'llm' ? 'Live AI planning' : 'Deterministic mode'} ·{' '}
+                  {activeRun.plan.provider}
+                </span>
+              </div>
+              <div style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+                <div>
+                  <strong>Interpreted goal:</strong> {activeRun.plan.interpretedGoal}
+                </div>
+                <div>
+                  <strong>Executed plan:</strong>{' '}
+                  <span className="mono">{activeRun.plan.planType ?? 'none (unsupported)'}</span> —{' '}
+                  {activeRun.plan.metricLabel} (
+                  {activeRun.plan.selectionSource === 'explicit_dropdown'
+                    ? 'explicit dropdown selection'
+                    : 'interpreted from typed question'}
+                  )
+                </div>
+                <div className="control-hint">{activeRun.plan.providerNote}</div>
+                {!activeRun.plan.supported && activeRun.plan.unsupportedReason && (
+                  <div className="field-error" style={{ marginBlockStart: '0.25rem' }}>
+                    {activeRun.plan.unsupportedReason}
+                  </div>
+                )}
+              </div>
+            </div>
           )}
 
           {/* Published Verified Report */}
@@ -263,12 +311,36 @@ export function WorkflowPanel({
                 </div>
               </div>
 
-              <p style={{ marginBlock: '0.45rem' }}>
-                {activeRun.finalReport.narrative}{' '}
-                <span className="control-hint">
-                  (Summary mode: {activeRun.finalReport.narrativeMode})
-                </span>
-              </p>
+              <div style={{ marginBlock: '0.55rem' }} data-testid="verified-financial-summary">
+                <p style={{ marginBlock: '0 0.35rem' }}>
+                  <span className="status-pill status-verified">
+                    Verified · deterministic from SQL numbers
+                  </span>{' '}
+                  {activeRun.finalReport.narrative}
+                </p>
+                {activeRun.finalReport.aiCommentary &&
+                  activeRun.finalReport.aiCommentaryMode === 'llm_qualitative' && (
+                    <div
+                      className="result-field"
+                      style={{ marginBlockStart: '0.45rem' }}
+                      data-testid="optional-ai-commentary"
+                    >
+                      <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)' }}>
+                        Optional AI commentary (unverified qualitative note ·{' '}
+                        {activeRun.finalReport.aiCommentaryProvider ?? 'LLM'})
+                      </div>
+                      <p style={{ margin: '0.2rem 0 0', fontSize: '0.85rem' }}>
+                        {activeRun.finalReport.aiCommentary}
+                      </p>
+                    </div>
+                  )}
+                {activeRun.finalReport.aiCommentaryMode === 'rejected_fallback' &&
+                  activeRun.finalReport.aiCommentaryNote && (
+                    <p className="control-hint" style={{ margin: '0.25rem 0 0' }}>
+                      {activeRun.finalReport.aiCommentaryNote}
+                    </p>
+                  )}
+              </div>
 
               <div className="table-wrapper" tabIndex={0} role="region" aria-labelledby="region-breakdown-caption">
                 <table className="data-table">

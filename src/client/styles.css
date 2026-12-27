@@ -502,6 +502,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
+  min-inline-size: 0;
 }
 
 .form-field label {
@@ -514,6 +515,9 @@ body {
 .form-field select {
   font: inherit;
   font-size: max(0.95rem, 15px);
+  inline-size: 100%;
+  max-inline-size: 100%;
+  min-inline-size: 0;
   min-block-size: 40px;
   padding: 0.4rem 0.6rem;
   border-radius: var(--radius-sm);

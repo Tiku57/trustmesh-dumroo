@@ -31,6 +31,23 @@ test.describe('TrustMesh end-to-end judge walkthrough', () => {
     await expect(page.getByTestId('verified-net-revenue')).toHaveText('$135.00');
     await expect(page.getByTestId('verified-top-region')).toHaveText('East');
 
+    // 3b. P1.2: Typing a refund question switches to refund_impact_by_region; unsupported question stops safely
+    await page.getByLabel('Short synthetic question').fill('Which region has the highest refund impact?');
+    await page.getByRole('button', { name: 'Apply & run verified report' }).click();
+    await expect(page.getByTestId('steward-plan-summary')).toContainText('refund_impact_by_region');
+    await expect(page.getByTestId('verified-financial-summary')).toContainText(
+      'Verified · deterministic from SQL numbers'
+    );
+
+    await page.getByLabel('Short synthetic question').fill('Predict Q4 stock prices for tech companies');
+    await page.getByRole('button', { name: 'Apply & run verified report' }).click();
+    await expect(page.getByTestId('scenario-result-card')).toContainText(
+      'unsupported business question'
+    );
+
+    // Restore a supported question for subsequent runs
+    await page.getByLabel('Business goal plan').selectOption('regional_net_revenue');
+
     // 4. Freeze preferred analyst (Analyst Nova) and prove Analyst Vega wins discovery
     await page.getByRole('button', { name: 'Freeze Analyst Nova' }).click();
     await expect(page.getByRole('button', { name: 'Unfreeze Analyst Nova' })).toBeVisible();

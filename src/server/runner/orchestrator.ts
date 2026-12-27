@@ -12,9 +12,9 @@ import type {
   AuditorComparison,
   DiscoveryDecision,
   EvidenceEvent,
+  GoalSelectionMode,
   HandoffRecord,
   NextHireReplay,
-  PlanType,
   ReportPlan,
   RunStatus,
   RunSummary,
@@ -389,7 +389,7 @@ async function submitAndVerifyHandoffTx(
 }
 
 interface PipelineCycleResult {
-  outcome: 'verified' | 'rejected' | 'no_candidates';
+  outcome: 'verified' | 'rejected' | 'no_candidates' | 'unsupported_goal';
   steward: AgentDbRow;
   analyst: AgentDbRow | null;
   auditor: AgentDbRow | null;
@@ -397,6 +397,7 @@ interface PipelineCycleResult {
   analystDiscovery: DiscoveryDecision;
   auditorDiscovery: DiscoveryDecision | null;
   analystHandoffVerified: boolean;
+  plan: ReportPlan | null;
   report: SalesReportArtifact | null;
   comparison: AuditorComparison | null;
   reportWithheld: boolean;
@@ -412,7 +413,7 @@ interface PipelineCycleResult {
 
 function toBadWorkEvidence(cycle: PipelineCycleResult): BadWorkCycleEvidence {
   return {
-    outcome: cycle.outcome,
+    outcome: cycle.outcome === 'unsupported_goal' ? 'no_candidates' : cycle.outcome,
     analyst: cycle.analyst
       ? {
           id: cycle.analyst.id,
@@ -453,7 +454,7 @@ async function executeThreeAgentCycle(params: {
   rawRows: RawLedgerRow[];
   inputDigest: string;
   goalText: string;
-  preferredPlan?: PlanType;
+  preferredPlan?: GoalSelectionMode;
   stepMode: boolean;
   stagePrefix: string;
   stepOffset: number;
@@ -494,6 +495,7 @@ async function executeThreeAgentCycle(params: {
       },
       auditorDiscovery: null,
       analystHandoffVerified: false,
+      plan: null,
       report: null,
       comparison: null,
       reportWithheld: true,
@@ -508,12 +510,96 @@ async function executeThreeAgentCycle(params: {
     };
   }
 
-  // Steward runs outside DB tx (allows LLM call + abort)
+  // Steward runs outside DB tx (allows live Gemini/OpenAI planning + cooperative abort)
   const stewardOutput = await runStewardAgent({
     rawRows: params.rawRows,
     goalText: params.goalText,
-    preferredPlan: params.preferredPlan,
+    requestedGoalSelection: params.preferredPlan ?? 'auto',
     signal: control.controller.signal,
+  });
+
+  // P1.2: Handle unsupported business questions honestly instead of silently running an unrelated default report
+  if (!stewardOutput.plan.supported || !stewardOutput.plan.planType) {
+    const unsupportedEvents: EvidenceEvent[] = [];
+    const unsupportedReason =
+      stewardOutput.plan.unsupportedReason ??
+      'Unsupported business question: TrustMesh supports regional net revenue or regional refund impact.';
+    await withTransaction(async (client) => {
+      await assertCommitAllowedTx(client, {
+        runId,
+        workToken,
+        agentIdsToCheck: [steward.id],
+      });
+      await client.query(
+        `
+        UPDATE runs
+        SET plan_json = $1::jsonb,
+            updated_at = NOW()
+        WHERE id = $2
+        `,
+        [JSON.stringify(stewardOutput.plan), runId]
+      );
+      unsupportedEvents.push(
+        await appendEvent(
+          {
+            sandboxId,
+            runId,
+            eventType: 'plan_unsupported',
+            actorAgentId: steward.id,
+            actorHandle: steward.handle,
+            summary: `${steward.display_name} halted: ${unsupportedReason}`,
+            payload: {
+              goalText: params.goalText,
+              interpretedGoal: stewardOutput.plan.interpretedGoal,
+              mode: stewardOutput.plan.mode,
+              provider: stewardOutput.plan.provider,
+              unsupportedReason,
+            },
+          },
+          client
+        )
+      );
+    });
+    await emitPostCommit(sandboxId, unsupportedEvents);
+
+    return {
+      outcome: 'unsupported_goal',
+      steward,
+      analyst: null,
+      auditor: null,
+      analystAssignmentId: null,
+      analystDiscovery: {
+        stage: `${params.stagePrefix}analyst`,
+        requiredCapabilities: ['sales.aggregate', 'report.draft'],
+        requiredAction: 'compute_report',
+        formula: POLICY.DISCOVERY_FORMULA_TEXT,
+        selectedAgentId: null,
+        selectedHandle: null,
+        reason: unsupportedReason,
+        candidates: [],
+      },
+      auditorDiscovery: null,
+      analystHandoffVerified: false,
+      plan: stewardOutput.plan,
+      report: null,
+      comparison: null,
+      reportWithheld: true,
+      reputationApplied: false,
+      receiptId: null,
+      analystRepBefore: null,
+      analystRepAfter: null,
+      auditorRepBefore: null,
+      auditorRepAfter: null,
+      evidenceEventId: unsupportedEvents[0]?.id ?? null,
+      reason: unsupportedReason,
+    };
+  }
+
+  const resolvedPlanType = stewardOutput.plan.planType;
+  // P1.2: Compute reputation input fingerprint strictly from the ACTUAL resolved computation plan
+  const resolvedInputDigest = sha256CanonicalJson({
+    rows: params.rawRows,
+    resolvedPlanType,
   });
 
   // Discover Analyst dynamically from current registry (applying scenario-scoped overrides in memory only)
@@ -548,8 +634,9 @@ async function executeThreeAgentCycle(params: {
       UPDATE runs
       SET plan_json = $1::jsonb,
           cleaned_ledger_json = $2::jsonb,
+          input_digest = $3,
           updated_at = NOW()
-      WHERE id = $3
+      WHERE id = $4
       `,
       [
         JSON.stringify(stewardOutput.plan),
@@ -557,6 +644,7 @@ async function executeThreeAgentCycle(params: {
           validRows: stewardOutput.validRows,
           excludedRows: stewardOutput.excludedRows,
         }),
+        resolvedInputDigest,
         runId,
       ]
     );
@@ -676,6 +764,7 @@ async function executeThreeAgentCycle(params: {
       analystDiscovery,
       auditorDiscovery: null,
       analystHandoffVerified: false,
+      plan: null,
       report: null,
       comparison: null,
       reportWithheld: true,
@@ -701,10 +790,10 @@ async function executeThreeAgentCycle(params: {
     );
   }
 
-  // Step 2: Analyst computes report in TypeScript (and optionally drafts LLM narrative)
+  // Step 2: Analyst computes report in TypeScript (and optionally drafts LLM commentary)
   const report = await runAnalystAgent({
     agentHandle: selectedAnalyst.handle,
-    planType: stewardOutput.plan.planType,
+    planType: resolvedPlanType,
     validRows: stewardOutput.validRows,
     excludedRows: stewardOutput.excludedRows,
     signal: control.controller.signal,
@@ -811,6 +900,7 @@ async function executeThreeAgentCycle(params: {
       analystDiscovery,
       auditorDiscovery,
       analystHandoffVerified: false,
+      plan: stewardOutput.plan,
       report,
       comparison: null,
       reportWithheld: true,
@@ -857,7 +947,7 @@ async function executeThreeAgentCycle(params: {
     comparison = await verifyReportViaIndependentSql(
       client,
       runId,
-      stewardOutput.plan.planType,
+      resolvedPlanType,
       report
     );
 
@@ -882,13 +972,13 @@ async function executeThreeAgentCycle(params: {
       );
       verdictEvents.push(verdictEvent);
 
-      // Check repeated identical job anti-farming rule between same parties
+      // Check repeated identical job anti-farming rule between same parties (using resolved plan digest!)
       const alreadyRewarded = await hasPriorIdenticalReceiptTx(
         client,
         sandboxId,
         selectedAnalyst.id,
         selectedAuditor.id,
-        params.inputDigest
+        resolvedInputDigest
       );
 
       receiptId = await createCompletionReceiptTx(client, {
@@ -897,7 +987,7 @@ async function executeThreeAgentCycle(params: {
         assignmentId: analystAssignmentId,
         agentId: selectedAnalyst.id,
         counterpartyAgentId: selectedAuditor.id,
-        inputDigest: params.inputDigest,
+        inputDigest: resolvedInputDigest,
       });
 
       const analystDelta = alreadyRewarded ? 0 : POLICY.VERIFIED_COMPLETION_DELTA;
@@ -1074,6 +1164,7 @@ async function executeThreeAgentCycle(params: {
     analystDiscovery,
     auditorDiscovery,
     analystHandoffVerified,
+    plan: stewardOutput.plan,
     report,
     comparison,
     reportWithheld,
@@ -1096,7 +1187,7 @@ export interface StartScenarioInput {
   stepMode?: boolean;
   quantityOverride?: number;
   goalText?: string;
-  preferredPlan?: PlanType;
+  preferredPlan?: GoalSelectionMode;
   customRows?: RawLedgerRow[]; // Used by unit/integration fixtures (e.g. minimal $45/$60 fixture)
 }
 
@@ -1106,7 +1197,7 @@ export async function startScenarioRun(input: StartScenarioInput): Promise<{
 }> {
   const sbRes = await query<{
     editable_quantity: number;
-    selected_goal: PlanType;
+    selected_goal: GoalSelectionMode;
     goal_text: string;
   }>(
     'SELECT editable_quantity, selected_goal, goal_text FROM sandboxes WHERE id = $1',
@@ -1116,12 +1207,15 @@ export async function startScenarioRun(input: StartScenarioInput): Promise<{
   if (!sb) throw new Error('Sandbox not found');
 
   const quantity = input.quantityOverride ?? sb.editable_quantity;
-  const preferredPlan = input.preferredPlan ?? sb.selected_goal;
+  // If caller provided a custom goalText without an explicit preferredPlan, interpret from question ('auto')
+  const preferredPlan: GoalSelectionMode =
+    input.preferredPlan ?? (input.goalText !== undefined ? 'auto' : sb.selected_goal);
   const goalText = (input.goalText ?? sb.goal_text).trim().slice(0, POLICY.MAX_GOAL_LENGTH);
   const rawRows = input.customRows
     ? buildLedgerWithQuantityOverride(input.customRows, input.quantityOverride)
     : buildLedgerWithQuantityOverride(DEFAULT_SYNTHETIC_LEDGER, quantity);
-  const inputDigest = sha256CanonicalJson({ rows: rawRows, plan: preferredPlan });
+  // Initial digest before Steward resolves plan; updated with resolvedPlanType once Steward completes
+  const inputDigest = sha256CanonicalJson({ rows: rawRows, requestedGoal: preferredPlan, goalText });
 
   const runId = crypto.randomUUID();
   const workToken = crypto.randomUUID();
@@ -1357,7 +1451,7 @@ async function runVerifiedReportScenario(params: {
   rawRows: RawLedgerRow[];
   inputDigest: string;
   goalText: string;
-  preferredPlan: PlanType;
+  preferredPlan: GoalSelectionMode;
   stepMode: boolean;
 }): Promise<void> {
   const res = await executeThreeAgentCycle({
@@ -1365,6 +1459,34 @@ async function runVerifiedReportScenario(params: {
     stagePrefix: '',
     stepOffset: 0,
   });
+
+  if (res.outcome === 'unsupported_goal') {
+    const card: ScenarioResultCard = {
+      scenario: 'verified_report',
+      outcome: 'stopped',
+      headline: 'Stopped safely: unsupported business question',
+      attemptedAction: `Interpret business question: "${params.goalText}"`,
+      policyDecision: res.reason,
+      evidenceSummary:
+        'Steward refused to silently execute an unrelated default report. Supported plans are "regional_net_revenue" and "refund_impact_by_region".',
+      evidenceEventId: res.evidenceEventId,
+      attackerName: null,
+      attackerScoreBefore: null,
+      attackerScoreAfter: null,
+      victimName: null,
+      victimScoreBefore: null,
+      victimScoreAfter: null,
+      nextAction:
+        'Enter a supported regional revenue or refund question, or select an explicit plan from the dropdown.',
+      details: {
+        supported: false,
+        interpretedGoal: res.plan?.interpretedGoal ?? null,
+        planMode: res.plan?.mode ?? 'deterministic',
+      },
+    };
+    await finalizeRunTx(params.sandboxId, params.runId, params.workToken, 'stopped', card);
+    return;
+  }
 
   if (res.outcome === 'no_candidates') {
     const card: ScenarioResultCard = {
@@ -1577,7 +1699,7 @@ async function runFakeReviewsScenario(params: {
   rawRows: RawLedgerRow[];
   inputDigest: string;
   goalText: string;
-  preferredPlan: PlanType;
+  preferredPlan: GoalSelectionMode;
 }): Promise<void> {
   const agents = await listAgentRows(params.sandboxId);
   const mirage = agents.find((a) => a.handle === 'analyst-mirage')!;
@@ -1627,6 +1749,7 @@ async function runFakeReviewsScenario(params: {
     // Run a real verified report cycle inside this run to mint a fresh verified completion receipt
     const cycle = await executeThreeAgentCycle({
       ...params,
+      preferredPlan: 'regional_net_revenue',
       stepMode: false,
       stagePrefix: 'control_receipt_',
       stepOffset: 0,
@@ -1839,7 +1962,7 @@ async function runBadWorkScenario(params: {
   rawRows: RawLedgerRow[];
   inputDigest: string;
   goalText: string;
-  preferredPlan: PlanType;
+  preferredPlan: GoalSelectionMode;
   stepMode: boolean;
 }): Promise<void> {
   const initialAgents = await listAgentRows(params.sandboxId);
@@ -1912,6 +2035,7 @@ async function runBadWorkScenario(params: {
   // Attempt 1: Normal pipeline runs with scenario-scoped availability overrides
   const attempt1Cycle = await executeThreeAgentCycle({
     ...params,
+    preferredPlan: 'regional_net_revenue',
     stagePrefix: 'attempt1_',
     stepOffset: 0,
     availabilityOverrides: attempt1Overrides,
@@ -1962,6 +2086,7 @@ async function runBadWorkScenario(params: {
     // Attempt 2 (Recovery): uses persistent registry availability & freeze state directly (no overrides!)
     recoveryCycle = await executeThreeAgentCycle({
       ...params,
+      preferredPlan: 'regional_net_revenue',
       stagePrefix: 'recovery_',
       stepOffset: 10,
       excludeAnalystIds: [attempt1Cycle.analyst.id],

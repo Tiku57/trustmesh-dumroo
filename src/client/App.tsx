@@ -1,5 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import type { EvidenceEvent, PlanType, ScenarioType, WorkspaceState } from '../shared/types.js';
+import type {
+  EvidenceEvent,
+  GoalSelectionMode,
+  ScenarioType,
+  WorkspaceState,
+} from '../shared/types.js';
 import {
   fetchWorkspace,
   resetMySandbox,
@@ -24,13 +29,23 @@ export function App() {
   const [highlightedEventId, setHighlightedEventId] = useState<number | null>(null);
   const [streamStatus, setStreamStatus] = useState<'connected' | 'reconnecting' | 'error'>('reconnecting');
   const [streamError, setStreamError] = useState<string | null>(null);
+  const [draftGoal, setDraftGoal] = useState<GoalSelectionMode>('auto');
+  const [draftGoalText, setDraftGoalText] = useState<string>(
+    'Compute net revenue by region and identify the top region.'
+  );
 
   const lastEventIdRef = useRef(0);
+  const initializedDraftRef = useRef(false);
 
-  const refreshWorkspace = useCallback(async () => {
+  const refreshWorkspace = useCallback(async (syncDraft = false) => {
     const state = await fetchWorkspace();
     lastEventIdRef.current = state.lastEventId;
     setWorkspace(state);
+    if (syncDraft || !initializedDraftRef.current) {
+      initializedDraftRef.current = true;
+      setDraftGoal(state.selectedGoal);
+      setDraftGoalText(state.goalText);
+    }
     return state;
   }, []);
 
@@ -110,7 +125,7 @@ export function App() {
 
   const handleRunScenario = async (
     scenarioType: ScenarioType,
-    overrides?: { editableQuantity?: number; selectedGoal?: PlanType; goalText?: string }
+    overrides?: { editableQuantity?: number; selectedGoal?: GoalSelectionMode; goalText?: string }
   ) => {
     setBusyAction(scenarioType);
     setErrorBanner(null);
@@ -120,11 +135,13 @@ export function App() {
         scenarioType,
         stepMode,
         quantityOverride: overrides?.editableQuantity,
-        selectedGoal: overrides?.selectedGoal,
-        goalText: overrides?.goalText,
+        selectedGoal: overrides?.selectedGoal ?? (scenarioType === 'verified_report' ? draftGoal : undefined),
+        goalText: overrides?.goalText ?? (scenarioType === 'verified_report' ? draftGoalText : undefined),
       });
       lastEventIdRef.current = res.workspace.lastEventId;
       setWorkspace(res.workspace);
+      setDraftGoal(res.workspace.selectedGoal);
+      setDraftGoalText(res.workspace.goalText);
       const outcome = res.workspace.activeRun?.status ?? 'running';
       setStatusMessage(`Server confirmed scenario "${scenarioType}": status is ${outcome}.`);
     } catch (err) {
@@ -193,6 +210,8 @@ export function App() {
       const state = await resetMySandbox();
       lastEventIdRef.current = state.lastEventId;
       setWorkspace(state);
+      setDraftGoal(state.selectedGoal);
+      setDraftGoalText(state.goalText);
       setStatusMessage('Server confirmed your isolated sandbox has been reset.');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to reset sandbox.');
@@ -371,8 +390,12 @@ export function App() {
             <>
               <WorkflowPanel
                 editableQuantity={workspace.editableQuantity}
-                selectedGoal={workspace.selectedGoal}
-                goalText={workspace.goalText}
+                selectedGoal={draftGoal}
+                goalText={draftGoalText}
+                onGoalDraftChange={(nextGoal, nextText) => {
+                  setDraftGoal(nextGoal);
+                  setDraftGoalText(nextText);
+                }}
                 inclusionRules={workspace.inclusionRules}
                 ledgerPreview={workspace.ledgerPreview}
                 activeRun={activeRun}

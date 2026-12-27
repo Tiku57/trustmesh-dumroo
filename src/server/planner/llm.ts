@@ -1,16 +1,40 @@
 import { z } from 'zod';
 import { getConfig } from '../config.js';
 import { POLICY } from '../../shared/policy.js';
-import type { PlanType, ReportPlan, SalesReportArtifact } from '../../shared/types.js';
-import { formatCents } from '../../shared/ledgerFixture.js';
+import type {
+  GoalSelectionMode,
+  PlanType,
+  ReportPlan,
+  SalesReportArtifact,
+} from '../../shared/types.js';
+import { ALLOWED_REGIONS, formatCents } from '../../shared/ledgerFixture.js';
 
-const llmPlanSchema = z.object({
-  planType: z.enum(['regional_net_revenue', 'refund_impact_by_region']),
-  metricLabel: z.string().min(3).max(80),
-});
+export type VerifiedNumericReport = Omit<
+  SalesReportArtifact,
+  | 'narrative'
+  | 'narrativeMode'
+  | 'aiCommentary'
+  | 'aiCommentaryMode'
+  | 'aiCommentaryProvider'
+  | 'aiCommentaryNote'
+>;
 
-const llmNarrativeSchema = z.object({
-  narrative: z.string().min(10).max(420),
+const llmPlanSchema = z.discriminatedUnion('supported', [
+  z.object({
+    supported: z.literal(true),
+    planType: z.enum(['regional_net_revenue', 'refund_impact_by_region']),
+    interpretedGoal: z.string().trim().min(5).max(160),
+    metricLabel: z.string().trim().min(3).max(80),
+  }),
+  z.object({
+    supported: z.literal(false),
+    interpretedGoal: z.string().trim().min(5).max(160),
+    unsupportedReason: z.string().trim().min(5).max(200),
+  }),
+]);
+
+const llmCommentarySchema = z.object({
+  commentary: z.string().trim().min(12).max(280),
 });
 
 export type PlannerTransport = (
@@ -24,35 +48,164 @@ export function setPlannerTransportForTests(transport: PlannerTransport | null):
   customTransportForTests = transport;
 }
 
-export function deterministicPlanFromGoal(
-  goalText: string,
-  preferredPlan?: PlanType,
-  fallbackReason?: string
-): ReportPlan {
-  const lower = goalText.toLowerCase();
-  const isRefund =
-    preferredPlan === 'refund_impact_by_region' ||
-    (preferredPlan === undefined && (lower.includes('refund') || lower.includes('return')));
+const PLAN_LABELS: Record<PlanType, { metricLabel: string; interpretedGoal: string }> = {
+  regional_net_revenue: {
+    metricLabel: 'Net revenue by region & top-performing region',
+    interpretedGoal: 'Aggregate net revenue by region and rank the top-performing region.',
+  },
+  refund_impact_by_region: {
+    metricLabel: 'Refund impact & net vs gross revenue by region',
+    interpretedGoal: 'Measure regional refund totals, refund rates, and highest-refund region alongside net vs gross revenue.',
+  },
+};
 
-  const planType: PlanType = isRefund ? 'refund_impact_by_region' : 'regional_net_revenue';
+const REFUND_INTENT_RE =
+  /\b(refund|refunds|refunded|return|returns|chargeback|chargebacks|refund\s+rate|refund\s+impact)\b/i;
+const REVENUE_INTENT_RE =
+  /\b(revenue|sales|net|gross|top\s+region|best\s+region|leading\s+region|region|regions|regional|orders|ledger|totals|earnings|income|performance|report)\b/i;
+const UNSUPPORTED_DOMAIN_RE =
+  /\b(stock\s+price|crypto|bitcoin|weather|poem|haiku|joke|payroll|salary|salaries|tax|taxes|forecast|predict|next\s+quarter|q4\s+forecast|churn|customer\s+email|password|sql\s+injection)\b/i;
+
+export function classifyGoalIntentDeterministically(goalText: string): {
+  supported: boolean;
+  planType: PlanType | null;
+  interpretedGoal: string;
+  unsupportedReason?: string;
+} {
+  const trimmed = goalText.trim();
+  if (trimmed.length < 3) {
+    return {
+      supported: false,
+      planType: null,
+      interpretedGoal: 'Empty or incomplete business question.',
+      unsupportedReason:
+        'Business question is too short. Ask about regional net revenue or regional refund impact on the synthetic sales ledger.',
+    };
+  }
+
+  const hasRefund = REFUND_INTENT_RE.test(trimmed);
+  const hasRevenue = REVENUE_INTENT_RE.test(trimmed);
+  const hasUnsupportedDomain = UNSUPPORTED_DOMAIN_RE.test(trimmed);
+
+  // Reject out-of-scope questions honestly rather than silently running an unrelated default report
+  if (hasUnsupportedDomain && !hasRefund && !hasRevenue) {
+    return {
+      supported: false,
+      planType: null,
+      interpretedGoal: `Out-of-scope request: "${trimmed.slice(0, 100)}"`,
+      unsupportedReason:
+        'Unsupported business question: TrustMesh only computes "regional_net_revenue" or "refund_impact_by_region" from the bundled synthetic sales ledger.',
+    };
+  }
+
+  if (hasUnsupportedDomain) {
+    return {
+      supported: false,
+      planType: null,
+      interpretedGoal: `Unsupported metric/forecast requested: "${trimmed.slice(0, 100)}"`,
+      unsupportedReason:
+        'Unsupported request: forecasting, external data, or non-ledger metrics are not supported. Supported plans are regional net revenue and regional refund impact.',
+    };
+  }
+
+  if (hasRefund) {
+    return {
+      supported: true,
+      planType: 'refund_impact_by_region',
+      interpretedGoal: `Interpreted refund-focused question: analyze regional refund impact, refund rates, and net vs gross revenue.`,
+    };
+  }
+
+  if (hasRevenue) {
+    return {
+      supported: true,
+      planType: 'regional_net_revenue',
+      interpretedGoal: `Interpreted revenue-focused question: compute regional net revenue and identify the top-performing region.`,
+    };
+  }
+
   return {
-    planType,
-    goalText,
-    metricLabel:
-      planType === 'refund_impact_by_region'
-        ? 'Refund impact & net vs gross revenue by region'
-        : 'Net revenue by region & top-performing region',
-    groupBy: 'region',
-    mode: 'deterministic',
-    providerNote:
-      fallbackReason ??
-      'Deterministic preset mode (no server LLM key configured — 100% reproducible)',
+    supported: false,
+    planType: null,
+    interpretedGoal: `Unrecognized goal: "${trimmed.slice(0, 100)}"`,
+    unsupportedReason:
+      'Unsupported business question: unable to map question to a supported ledger plan ("regional_net_revenue" or "refund_impact_by_region").',
   };
 }
 
-export function deterministicNarrativeFromReport(
-  report: Omit<SalesReportArtifact, 'narrative' | 'narrativeMode'>
-): string {
+export function deterministicPlanFromGoal(
+  goalText: string,
+  requestedGoalSelection: GoalSelectionMode = 'auto',
+  fallbackReason?: string
+): ReportPlan {
+  const provider = 'Deterministic parser';
+
+  // When an explicit dropdown plan is selected (not 'auto'), honor it explicitly and disclose any conflict
+  if (requestedGoalSelection !== 'auto') {
+    const label = PLAN_LABELS[requestedGoalSelection];
+    const textCheck = classifyGoalIntentDeterministically(goalText);
+    const conflictNote =
+      textCheck.supported && textCheck.planType && textCheck.planType !== requestedGoalSelection
+        ? ` Note: explicit dropdown plan "${requestedGoalSelection}" overrode question wording suggesting "${textCheck.planType}".`
+        : '';
+
+    return {
+      supported: true,
+      planType: requestedGoalSelection,
+      selectionSource: 'explicit_dropdown',
+      requestedGoalSelection,
+      goalText,
+      interpretedGoal: `${label.interpretedGoal}${conflictNote}`,
+      metricLabel: label.metricLabel,
+      groupBy: 'region',
+      mode: 'deterministic',
+      provider,
+      providerNote:
+        (fallbackReason ?? 'Explicit plan selected via dropdown (authoritative over preset text)') +
+        conflictNote,
+    };
+  }
+
+  // Otherwise ('auto'), genuinely interpret the user's typed business question
+  const classified = classifyGoalIntentDeterministically(goalText);
+  if (!classified.supported || !classified.planType) {
+    return {
+      supported: false,
+      planType: null,
+      selectionSource: 'question_interpreted',
+      requestedGoalSelection: 'auto',
+      goalText,
+      interpretedGoal: classified.interpretedGoal,
+      metricLabel: 'Unsupported goal (execution halted)',
+      groupBy: 'region',
+      mode: 'deterministic',
+      provider,
+      providerNote:
+        fallbackReason ??
+        'Deterministic intent parser (no server LLM key configured — unsupported question rejected honestly)',
+      unsupportedReason: classified.unsupportedReason,
+    };
+  }
+
+  const label = PLAN_LABELS[classified.planType];
+  return {
+    supported: true,
+    planType: classified.planType,
+    selectionSource: 'question_interpreted',
+    requestedGoalSelection: 'auto',
+    goalText,
+    interpretedGoal: classified.interpretedGoal,
+    metricLabel: label.metricLabel,
+    groupBy: 'region',
+    mode: 'deterministic',
+    provider,
+    providerNote:
+      fallbackReason ??
+      'Deterministic intent parser (no server LLM key configured — 100% reproducible)',
+  };
+}
+
+export function deterministicNarrativeFromReport(report: VerifiedNumericReport): string {
   const base = `Verified ${report.validRowCount} valid orders (${report.excludedRowCount} excluded). Net revenue is ${formatCents(report.netRevenueCents)} (gross ${formatCents(report.grossRevenueCents)} less ${formatCents(report.totalRefundsCents)} in refunds).`;
   if (report.planType === 'refund_impact_by_region') {
     const topRefund = report.byRegion.find((r) => r.region === report.highestRefundRegion);
@@ -61,6 +214,106 @@ export function deterministicNarrativeFromReport(
   }
   const top = report.byRegion.find((r) => r.region === report.topRegion);
   return `${base} Top region is ${report.topRegion} with ${formatCents(top?.netCents ?? 0)} net revenue across ${top?.orderCount ?? 0} valid order(s).`;
+}
+
+/**
+ * Validates optional LLM-generated qualitative commentary against the reconciled report.
+ * Rejects any invented/contradictory dollar amounts, percentages, or wrong region winners.
+ */
+export function validateModelCommentary(
+  commentary: string,
+  report: VerifiedNumericReport
+): { valid: boolean; reason: string } {
+  const text = commentary.trim();
+  if (text.length < 12 || text.length > 280) {
+    return { valid: false, reason: 'Commentary length outside allowed bounds (12-280 chars).' };
+  }
+
+  // Build exact set of verified dollar amounts (in integer cents) from the reconciled report
+  const allowedCents = new Set<number>([
+    report.netRevenueCents,
+    report.grossRevenueCents,
+    report.totalRefundsCents,
+  ]);
+  const allowedPcts = new Set<number>();
+  for (const reg of report.byRegion) {
+    allowedCents.add(reg.grossCents);
+    allowedCents.add(reg.refundCents);
+    allowedCents.add(reg.netCents);
+    allowedPcts.add(reg.refundRatePct);
+  }
+
+  // Check every dollar figure mentioned in commentary (e.g. $105, $105.00, $1,234.50)
+  const dollarMatches = text.match(/\$\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?/g) ?? [];
+  for (const raw of dollarMatches) {
+    const numeric = Number(raw.replace(/[$,\s]/g, ''));
+    if (!Number.isFinite(numeric)) {
+      return { valid: false, reason: `Malformed currency value "${raw}" in commentary.` };
+    }
+    const cents = Math.round(numeric * 100);
+    if (!allowedCents.has(cents)) {
+      return {
+        valid: false,
+        reason: `Unverified or contradictory currency figure "${raw}" not present in SQL-reconciled report.`,
+      };
+    }
+  }
+
+  // Check every percentage mentioned in commentary (e.g. 25%, 4.76%)
+  const pctMatches = text.match(/[0-9]+(?:\.[0-9]+)?\s*%/g) ?? [];
+  for (const raw of pctMatches) {
+    const numeric = Number(raw.replace(/[%\s]/g, ''));
+    if (!Number.isFinite(numeric)) {
+      return { valid: false, reason: `Malformed percentage "${raw}" in commentary.` };
+    }
+    const matched = [...allowedPcts].some((p) => Math.abs(p - numeric) < 0.015);
+    if (!matched) {
+      return {
+        valid: false,
+        reason: `Unverified percentage "${raw}" not present in SQL-reconciled region refund rates.`,
+      };
+    }
+  }
+
+  // Check for contradictory region winner claims
+  const lower = text.toLowerCase();
+  for (const region of ALLOWED_REGIONS) {
+    const rLower = region.toLowerCase();
+    if (region !== report.topRegion) {
+      const wrongTopPatterns = [
+        new RegExp(`\\b${rLower}\\b[^.]{0,35}\\b(top|leading|highest\\s+net|best)\\s+region\\b`, 'i'),
+        new RegExp(`\\b(top|leading|highest\\s+net|best)\\s+region\\b[^.]{0,25}\\b${rLower}\\b`, 'i'),
+      ];
+      if (wrongTopPatterns.some((re) => re.test(lower))) {
+        return {
+          valid: false,
+          reason: `Contradictory top-region claim: commentary named "${region}" while verified top region is "${report.topRegion}".`,
+        };
+      }
+    }
+    if (region !== report.highestRefundRegion) {
+      const wrongRefundPatterns = [
+        new RegExp(`\\b${rLower}\\b[^.]{0,35}\\bhighest\\s+refund`, 'i'),
+        new RegExp(`\\bhighest\\s+refund[^.]{0,25}\\b${rLower}\\b`, 'i'),
+      ];
+      if (wrongRefundPatterns.some((re) => re.test(lower))) {
+        return {
+          valid: false,
+          reason: `Contradictory refund-region claim: commentary named "${region}" while verified highest-refund region is "${report.highestRefundRegion}".`,
+        };
+      }
+    }
+  }
+
+  return { valid: true, reason: 'Qualitative commentary passed schema and consistency checks.' };
+}
+
+function activeProviderLabel(): string {
+  const config = getConfig();
+  if (customTransportForTests) return 'Configured model transport';
+  if (config.geminiApiKey) return `Gemini (${config.geminiModel})`;
+  if (config.openaiApiKey) return `OpenAI (${config.openaiModel})`;
+  return 'Deterministic parser';
 }
 
 async function callServerLlm(prompt: string, signal: AbortSignal): Promise<string> {
@@ -83,6 +336,9 @@ async function callServerLlm(prompt: string, signal: AbortSignal): Promise<strin
         },
       }),
     });
+    if (res.status === 429) {
+      throw new Error('Gemini rate limit (HTTP 429)');
+    }
     if (!res.ok) {
       throw new Error(`Gemini HTTP ${res.status}`);
     }
@@ -112,6 +368,9 @@ async function callServerLlm(prompt: string, signal: AbortSignal): Promise<strin
         ],
       }),
     });
+    if (res.status === 429) {
+      throw new Error('OpenAI rate limit (HTTP 429)');
+    }
     if (!res.ok) {
       throw new Error(`OpenAI HTTP ${res.status}`);
     }
@@ -160,40 +419,68 @@ function createBoundedAbortSignal(parentSignal?: AbortSignal): {
 
 export async function planBusinessGoal(
   goalText: string,
-  preferredPlan: PlanType | undefined,
+  requestedGoalSelection: GoalSelectionMode = 'auto',
   parentSignal?: AbortSignal
 ): Promise<ReportPlan> {
+  // Explicit dropdown plan selection is authoritative — do not override it via LLM guesswork
+  if (requestedGoalSelection !== 'auto') {
+    return deterministicPlanFromGoal(goalText, requestedGoalSelection);
+  }
+
   const config = getConfig();
   const canTryModel = config.llmAvailable || Boolean(customTransportForTests);
 
   if (!canTryModel) {
-    return deterministicPlanFromGoal(goalText, preferredPlan);
+    return deterministicPlanFromGoal(goalText, 'auto');
   }
 
   const { signal, cleanup } = createBoundedAbortSignal(parentSignal);
+  const provider = activeProviderLabel();
   try {
     const prompt = [
-      'Map the synthetic sales report goal to one of two supported plans.',
-      'Allowed planType values: "regional_net_revenue" or "refund_impact_by_region".',
-      'Return JSON: {"planType": "...", "metricLabel": "short 3-8 word label"}',
-      `Goal: ${goalText.slice(0, POLICY.MAX_GOAL_LENGTH)}`,
+      'You are the Steward planner for a synthetic regional sales ledger.',
+      'Only two plans are supported:',
+      '1) "regional_net_revenue": net revenue by region and top-performing region',
+      '2) "refund_impact_by_region": regional refund totals, refund rates, and net vs gross revenue',
+      'If the question asks for something outside these two plans (e.g., forecasting, payroll, stock prices, unrelated topics), return supported=false.',
+      'Return strict JSON:',
+      '  Supported: {"supported": true, "planType": "regional_net_revenue" | "refund_impact_by_region", "interpretedGoal": "1 short sentence", "metricLabel": "3-8 word label"}',
+      '  Unsupported: {"supported": false, "interpretedGoal": "1 short sentence", "unsupportedReason": "clear explanation"}',
+      `Question: ${goalText.slice(0, POLICY.MAX_GOAL_LENGTH)}`,
     ].join('\n');
 
     const raw = await callServerLlm(prompt, signal);
     const parsed = llmPlanSchema.parse(JSON.parse(raw));
-    const providerName = customTransportForTests
-      ? 'Configured model transport'
-      : config.geminiApiKey
-        ? `Gemini (${config.geminiModel})`
-        : `OpenAI (${config.openaiModel})`;
+
+    if (!parsed.supported) {
+      return {
+        supported: false,
+        planType: null,
+        selectionSource: 'question_interpreted',
+        requestedGoalSelection: 'auto',
+        goalText,
+        interpretedGoal: parsed.interpretedGoal,
+        metricLabel: 'Unsupported goal (execution halted)',
+        groupBy: 'region',
+        mode: 'llm',
+        provider,
+        providerNote: `Live AI planning via ${provider} (Zod-validated: unsupported question rejected)`,
+        unsupportedReason: parsed.unsupportedReason,
+      };
+    }
 
     return {
+      supported: true,
       planType: parsed.planType,
+      selectionSource: 'question_interpreted',
+      requestedGoalSelection: 'auto',
       goalText,
+      interpretedGoal: parsed.interpretedGoal,
       metricLabel: parsed.metricLabel,
       groupBy: 'region',
       mode: 'llm',
-      providerNote: `Model-driven plan via ${providerName} (Zod-validated)`,
+      provider,
+      providerNote: `Live AI planning via ${provider} (Zod-validated structured plan)`,
     };
   } catch (err) {
     if (parentSignal?.aborted) {
@@ -202,30 +489,42 @@ export async function planBusinessGoal(
     const reason = err instanceof Error ? err.message : 'Model failure';
     return deterministicPlanFromGoal(
       goalText,
-      preferredPlan,
-      `Deterministic fallback (model unavailable or invalid output: ${reason})`
+      'auto',
+      `Deterministic fallback (${provider} unavailable or invalid output: ${reason})`
     );
   } finally {
     cleanup();
   }
 }
 
-export async function draftReportNarrative(
-  report: Omit<SalesReportArtifact, 'narrative' | 'narrativeMode'>,
+export async function draftOptionalQualitativeCommentary(
+  report: VerifiedNumericReport,
   parentSignal?: AbortSignal
-): Promise<{ narrative: string; mode: 'llm' | 'deterministic' }> {
+): Promise<{
+  commentary: string | null;
+  mode: 'none' | 'llm_qualitative' | 'rejected_fallback';
+  provider: string | null;
+  note: string | null;
+}> {
   const config = getConfig();
   const canTryModel = config.llmAvailable || Boolean(customTransportForTests);
 
   if (!canTryModel) {
-    return { narrative: deterministicNarrativeFromReport(report), mode: 'deterministic' };
+    return {
+      commentary: null,
+      mode: 'none',
+      provider: null,
+      note: 'No server LLM key configured; displaying verified deterministic summary only.',
+    };
   }
 
+  const provider = activeProviderLabel();
   const { signal, cleanup } = createBoundedAbortSignal(parentSignal);
   try {
     const prompt = [
-      'Write a concise 2-sentence business summary of these verified synthetic sales numbers.',
-      'Do not invent numbers. Return JSON: {"narrative": "..."}',
+      'Write 1-2 concise qualitative business-takeaway sentences about this synthetic regional sales report.',
+      'Strict rules: Do NOT invent any dollar amounts or percentages. If you cite any number, it must match the exact values below. Do NOT contradict topRegion or highestRefundRegion.',
+      'Return strict JSON: {"commentary": "..."}',
       JSON.stringify({
         planType: report.planType,
         netRevenue: formatCents(report.netRevenueCents),
@@ -233,19 +532,45 @@ export async function draftReportNarrative(
         refunds: formatCents(report.totalRefundsCents),
         topRegion: report.topRegion,
         highestRefundRegion: report.highestRefundRegion,
-        validRows: report.validRowCount,
-        excludedRows: report.excludedRowCount,
+        byRegion: report.byRegion.map((r) => ({
+          region: r.region,
+          orders: r.orderCount,
+          net: formatCents(r.netCents),
+          refunds: formatCents(r.refundCents),
+          refundRatePct: r.refundRatePct,
+        })),
       }),
     ].join('\n');
 
     const raw = await callServerLlm(prompt, signal);
-    const parsed = llmNarrativeSchema.parse(JSON.parse(raw));
-    return { narrative: parsed.narrative, mode: 'llm' };
-  } catch {
+    const parsed = llmCommentarySchema.parse(JSON.parse(raw));
+    const check = validateModelCommentary(parsed.commentary, report);
+    if (!check.valid) {
+      return {
+        commentary: null,
+        mode: 'rejected_fallback',
+        provider,
+        note: `Model commentary discarded (${check.reason}) — showing verified deterministic summary only.`,
+      };
+    }
+
+    return {
+      commentary: parsed.commentary,
+      mode: 'llm_qualitative',
+      provider,
+      note: `Optional qualitative commentary via ${provider} (consistency-checked; numeric figures above come solely from SQL verification).`,
+    };
+  } catch (err) {
     if (parentSignal?.aborted) {
       throw new Error('RUN_CANCELLED');
     }
-    return { narrative: deterministicNarrativeFromReport(report), mode: 'deterministic' };
+    const reason = err instanceof Error ? err.message : 'Model failure';
+    return {
+      commentary: null,
+      mode: 'rejected_fallback',
+      provider,
+      note: `Model commentary unavailable (${reason}) — showing verified deterministic summary only.`,
+    };
   } finally {
     cleanup();
   }

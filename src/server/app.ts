@@ -26,7 +26,12 @@ import {
   buildLedgerWithQuantityOverride,
 } from '../shared/ledgerFixture.js';
 import { POLICY } from '../shared/policy.js';
-import type { PlanType, RunStatus, ScenarioType, WorkspaceState } from '../shared/types.js';
+import type {
+  GoalSelectionMode,
+  RunStatus,
+  ScenarioType,
+  WorkspaceState,
+} from '../shared/types.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -38,7 +43,7 @@ const updateSettingsSchema = z.object({
     .min(POLICY.MIN_EDITABLE_QUANTITY)
     .max(POLICY.MAX_EDITABLE_QUANTITY)
     .optional(),
-  selectedGoal: z.enum(['regional_net_revenue', 'refund_impact_by_region']).optional(),
+  selectedGoal: z.enum(['auto', 'regional_net_revenue', 'refund_impact_by_region']).optional(),
   goalText: z.string().trim().min(3).max(POLICY.MAX_GOAL_LENGTH).optional(),
 });
 
@@ -51,7 +56,7 @@ const startRunSchema = z.object({
     .min(POLICY.MIN_EDITABLE_QUANTITY)
     .max(POLICY.MAX_EDITABLE_QUANTITY)
     .optional(),
-  selectedGoal: z.enum(['regional_net_revenue', 'refund_impact_by_region']).optional(),
+  selectedGoal: z.enum(['auto', 'regional_net_revenue', 'refund_impact_by_region']).optional(),
   goalText: z.string().trim().min(3).max(POLICY.MAX_GOAL_LENGTH).optional(),
 });
 
@@ -65,7 +70,7 @@ async function buildWorkspaceState(sandboxId: string): Promise<WorkspaceState> {
   const config = getConfig();
   const sbRes = await query<{
     editable_quantity: number;
-    selected_goal: PlanType;
+    selected_goal: GoalSelectionMode;
     goal_text: string;
   }>(
     'SELECT editable_quantity, selected_goal, goal_text FROM sandboxes WHERE id = $1',
