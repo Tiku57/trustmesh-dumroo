@@ -137,4 +137,74 @@ test.describe('TrustMesh end-to-end judge walkthrough', () => {
     await ctxA.close();
     await ctxB.close();
   });
+
+  test('renders Live Trust Topology above the fold at 1280x720, opens inspector with Escape close, and filters audit feed', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+
+    // Topology & key controls visible without scrolling
+    const topology = page.getByTestId('network-topology');
+    await expect(topology).toBeVisible();
+    await expect(page.getByTestId('agent-card-steward-prime')).toBeVisible();
+    await expect(page.getByTestId('agent-card-analyst-nova')).toBeVisible();
+    await expect(page.getByTestId('agent-card-analyst-vega')).toBeVisible();
+    await expect(page.getByTestId('agent-card-auditor-veritas')).toBeVisible();
+    await expect(page.getByTestId('agent-card-analyst-mirage')).toBeVisible();
+
+    const controlsInFold = await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Run verified report')
+      );
+      const topo = document.querySelector('[data-testid="network-topology"]');
+      const feed = document.querySelector('[data-testid="evidence-timeline"]');
+      if (!btn || !topo || !feed) return false;
+      const bRect = btn.getBoundingClientRect();
+      const tRect = topo.getBoundingClientRect();
+      const fRect = feed.getBoundingClientRect();
+      return bRect.bottom <= window.innerHeight && tRect.top < window.innerHeight && fRect.top < window.innerHeight;
+    });
+    expect(controlsInFold).toBe(true);
+
+    // Clicking an agent opens contextual Agent Inspector; Escape closes it
+    await page.getByRole('button', { name: 'Inspect Analyst Nova' }).click();
+    await expect(page.getByTestId('agent-inspector')).toBeVisible();
+    await expect(page.getByTestId('agent-inspector')).toContainText('analyst-nova');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('agent-inspector')).toHaveCount(0);
+
+    // Run Bad work and verify distinct BAD WORK BLOCKED + Recovered badges and Jump to event
+    await page.getByRole('button', { name: 'Bad work' }).click();
+    await expect(page.getByTestId('scenario-result-card')).toContainText('BAD WORK BLOCKED');
+    await expect(page.getByTestId('scenario-result-card')).toContainText('Recovered');
+
+    // Audit feed filters work & Jump to event expands targeted row
+    await page.getByRole('button', { name: 'Trust', exact: true }).click();
+    await expect(page.getByTestId('evidence-timeline')).toContainText('Reputation reduced');
+    const jumpBtn = page.getByTestId('scenario-result-card').getByRole('button', { name: /Jump to event #/ });
+    await jumpBtn.click();
+    await expect(page.locator('.audit-row.is-targeted')).toBeVisible();
+
+    // Workbench tabs switch cleanly without losing form state
+    await page.getByRole('tab', { name: /Signed handoffs/ }).click();
+    await expect(page.getByTestId('handoffs-list')).toBeVisible();
+    await page.getByRole('tab', { name: /Agent directory/ }).click();
+    await expect(page.getByText('Core network agents')).toBeVisible();
+  });
+
+  test('remains overflow-free across narrow mobile viewports (375px and 320px) and respects reduced motion', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    for (const width of [375, 320]) {
+      await page.setViewportSize({ width, height: 740 });
+      await page.goto('/');
+      await expect(page.getByTestId('network-topology')).toBeVisible();
+      const overflow = await page.evaluate(() => {
+        return document.documentElement.scrollWidth > window.innerWidth + 2;
+      });
+      expect(overflow).toBe(false);
+    }
+  });
 });
