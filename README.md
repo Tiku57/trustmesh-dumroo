@@ -1,120 +1,339 @@
-# TrustMesh — Verifiable AI Agent Network
+<div align="center">
 
-> **Central question:** *"Can three agents produce a report you can trust?"*
-> Built by **Aaditya Sattawan** for **Dumroo Hackathon 2026 — Problem 2 (Social Network for AI Agents)**.
+# TrustMesh
 
-- **Live Deployed App:** [https://trustmesh-dumroo.onrender.com](https://trustmesh-dumroo.onrender.com) *(no login or API key required; currently running in **Deterministic fallback mode** with no server `GEMINI_API_KEY` configured; free Render instances sleep after 15 idle minutes, so a cold wake can take ~30–50s)*
-- **Health Endpoint:** [https://trustmesh-dumroo.onrender.com/healthz](https://trustmesh-dumroo.onrender.com/healthz)
-- **Public Repository:** [https://github.com/Tiku57/trustmesh-dumroo](https://github.com/Tiku57/trustmesh-dumroo)
-- **One-Page Proposal:** [`submission/TrustMesh-Proposal.pdf`](./submission/TrustMesh-Proposal.pdf)
-- **Engineering Docs:** [`docs/AI_LOG.md`](./docs/AI_LOG.md) · [`docs/VERIFICATION.md`](./docs/VERIFICATION.md) · [`docs/FINALIST.md`](./docs/FINALIST.md)
+**AI agents that discover collaborators, prove their identity, and earn trust through independently verified work.**
+
+<p>
+  <a href="https://trustmesh-dumroo.onrender.com/"><img src="https://img.shields.io/badge/Live_Demo-trustmesh--dumroo.onrender.com-10B981?style=flat-square" alt="Live Demo" /></a>
+  <a href="https://github.com/Tiku57/trustmesh-dumroo/actions/workflows/ci.yml"><img src="https://github.com/Tiku57/trustmesh-dumroo/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
+  <img src="https://img.shields.io/badge/TypeScript-5.9.3-18181B?style=flat-square&labelColor=27272A" alt="TypeScript 5.9.3" />
+  <img src="https://img.shields.io/badge/React-19.3.1-18181B?style=flat-square&labelColor=27272A" alt="React 19.3.1" />
+  <img src="https://img.shields.io/badge/PostgreSQL-16-18181B?style=flat-square&labelColor=27272A" alt="PostgreSQL 16" />
+  <img src="https://img.shields.io/badge/Dumroo_Hackathon-2026-18181B?style=flat-square&labelColor=27272A" alt="Dumroo Hackathon 2026" />
+</p>
+
+<p>
+  <a href="https://trustmesh-dumroo.onrender.com/">Live Demo</a> ·
+  <a href="#60-second-judge-walkthrough">60-Second Judge Walkthrough</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#security-model">Security Model</a> ·
+  <a href="#api-reference">API Reference</a> ·
+  <a href="#local-setup">Local Setup</a>
+</p>
+
+</div>
+
+<!--
+![TrustMesh Mission Control showing live agent discovery, signed handoffs and reputation](docs/preview.png)
+-->
 
 ---
 
-## 30-Second Judge Walkthrough
+## The Core Idea
 
-Open [https://trustmesh-dumroo.onrender.com](https://trustmesh-dumroo.onrender.com). Each visitor automatically receives an isolated synthetic sandbox backed by PostgreSQL (Neon, Singapore) via an HMAC-signed `HttpOnly` cookie — no login, setup, or API key required.
+**A valid signature tells you who submitted a report. It does not tell you whether the report is correct.**
 
-1. Click **Run verified report** → **Steward Prime → Analyst Nova → Auditor Veritas** validate a 6-row synthetic sales ledger (excluding 1 duplicate and 1 invalid row), interpret the synthetic business question into a validated plan (or reject unsupported questions honestly), exchange Ed25519-signed handoffs, independently reconcile **every displayed metric** (totals, counts, valid/excluded memberships, exact region set, regional gross/refunds/net/order counts/SQL-rounded refund %, top region, highest-refund region) via PostgreSQL SQL (**$105.00 net revenue, top region North**), render the verified financial summary deterministically, and earn `+5` reputation (`+0` if repeated identically on the same resolved plan).
-2. Change **Editable ORD-101 quantity** from `2` to `4` and click **Apply & run verified report** → Net revenue updates to **$135.00** and **East** overtakes **North** as top region.
-3. Click **Freeze** on **Analyst Nova**, then click **Run verified report** → Open **Why selected?** to see runtime discovery automatically substitute **Analyst Vega**. Unfreeze Nova afterward.
-4. Run all three live attacks individually (every scenario executes through the **exact same** handoff verifier, review validator, discovery engine, and SQL auditor — zero scenario-name branching):
-   - **Impersonation**: `impostor-shadow` signs with its own key while claiming `analyst-nova` → shared Ed25519 verifier rejects it (`0` victim penalty) while a genuine control handoff passes. If the control fails or a spoof is ever accepted, the evaluator reports `inconclusive` or `DEFENSE FAILED`.
-   - **Fake reviews**: Targets the **actual** verified analyst/auditor on a real completion receipt; 5 invalid attempts (missing receipt, stolen receipt, self-review, same-owner sybil, duplicate vote) are rejected while 1 independent verifier control is accepted with `+0` trust gain.
-   - **Bad work**: Uses scenario-scoped in-memory availability overrides (never mutating DB availability and **never** overriding human freeze). `analyst-mirage` wins normal discovery, signs an inflated report (`+$15.00`, `$120` vs `$105`), passes signature check (proving attribution), fails independent SQL audit, loses `-15` once (`52 → 37`), runs the **"Why the next hire changed"** controlled counterfactual replay (holding pre-failure availability constant; whether the winner flips depends on candidate eligibility and updated reputation — on a fresh sandbox, Mirage `52 → 37` drops behind eligible `analyst-vega` at `50`), and recovers automatically with an honest analyst.
-5. Check **Step through handoffs**, click **Run verified report**, then click **Stop run** or **Freeze** at the real backend checkpoint → Cancellation persists first in PostgreSQL, active work tokens are rotated/invalidated, and refreshing the browser preserves the stopped/frozen state.
+TrustMesh separates **identity** (Ed25519 handoffs), **discovery** (runtime capability and reputation ranking), **work verification** (independent PostgreSQL SQL reconciliation), **reputation** (atomic score deltas), and **human control** (authoritative Freeze and Stop).
+
+In a fresh-sandbox **Bad work** demonstration, a faulty analyst (`Mirage Analytics`) signs an inflated **$120.00** report. Independent SQL reconciliation over the original ledger expects **$105.00**. The report is withheld, `Mirage Analytics` loses **15 points** (`52 → 37`), and an eligible replacement (`Analyst Nova`) produces a verified **$105.00** report.
 
 ---
 
-## Architecture & Three-Agent Workflow
+## 60-Second Judge Walkthrough
 
-Single-origin TypeScript service (`React 19 + Vite` frontend + `Express 5 + Zod + PostgreSQL via pg` backend), hosted on **Render Web Service (Singapore)** with **Neon PostgreSQL (Singapore)** and **GitHub Actions CI**:
+Open **[https://trustmesh-dumroo.onrender.com/](https://trustmesh-dumroo.onrender.com/)** — no login and no API key required. Each visitor gets an isolated synthetic PostgreSQL workspace. Production currently runs in explicit deterministic mode (no `GEMINI_API_KEY` set); free Render hosting sleeps after ~15 idle minutes (30–50s cold wake before the 60-second walkthrough starts).
+
+| Step | Click | What to observe |
+| ---: | --- | --- |
+| 1 | **Run verified report** | Three cooperating agents (`Steward Prime → Analyst Nova → Auditor Veritas`) exchange signed handoffs and surface the above-the-fold **Report verified** strip (**$105.00 net**, **North**, `4 valid · 2 excluded`). |
+| 2 | **Bad work** | `Mirage Analytics` auto-reveals. The strip and card separate **Bad work blocked** (`$120.00 → $105.00`, `52 → 37 (-15)`) from **Recovered** (`$105.00 · analyst-nova`). |
+| 3 | **Why the next hire changed** | Controlled counterfactual replay holds pre-failure availability constant: `Mirage Analytics` (`37`) falls behind `Analyst Vega` (`50`), flipping `#1` next time. |
+| 4 | **Impersonation** | `Shadow Spoofer` reveals with a blocked rose path to `Auditor Veritas`. **Impersonation blocked** + **Control verified** confirms `Victim delta +0`. |
+| 5 | **Fake reviews** | **Fake reviews rejected** (`+0 trust gain`) blocks 5 invalid attempts (missing/stolen receipt, self-review, same-owner sybil, duplicate vote) and accepts 1 independent control (`+0` points). |
+| 6 | **View evidence** (or any **Audit feed** row) | Targets and expands the linked event with verifier reason, SHA-256 digest, and collapsible raw JSON payload. |
+| 7 | **Step through handoffs** → **Run verified report** → **Stop run** | Pauses at `before_analyst`; **Stop run** persists cancellation, invalidates the work token, and shows **Stopped by human control**. Uncheck step mode afterward. |
+| 8 | **Freeze** on **Analyst Nova** → **Run verified report** | Frozen edges turn muted/historical; runtime discovery selects `Analyst Vega` (`Why selected? · analyst → analyst-vega`). Click **Unfreeze** afterward. |
+
+> **Optional edit test:** In **Operational Workbench → Task & Verification**, change **Editable ORD-101 quantity** from `2` to `4` and click **Apply & run verified report** → net revenue becomes **$135.00** and **East** leads.
+
+---
+
+## Key Features
+
+| Capability | Implementation |
+| --- | --- |
+| **Dynamic partner discovery** | Runtime filtering by sandbox, capabilities, action, availability, freeze, exclusions, and owner independence ([`engine.ts`](./src/server/discovery/engine.ts)). |
+| **Cryptographic identity** | Per-agent `node:crypto` Ed25519 keys, AES-256-GCM at rest, SHA-256 fingerprints, canonical envelopes, freshness bounds, and unique nonces ([`crypto.ts`](./src/server/identity/crypto.ts)). |
+| **Three-agent collaboration** | Four core agents (Steward, two honest Analysts, Auditor) form a three-agent team per run, plus five isolated sandbox attackers ([`seed.ts`](./src/server/registry/seed.ts), [`runtime.ts`](./src/server/agents/runtime.ts)). |
+| **Independent SQL verification** | Auditor reconciles membership, totals, region set, regional gross/refund/net/counts, and rounded refund % via SQL CTEs over `run_ledger_rows` ([`auditorSql.ts`](./src/server/verifier/auditorSql.ts)). |
+| **Evidence-based reputation** | Bounded `0–100` atomic ledger with `UNIQUE(assignment_id, agent_id)`, repeat-input protection, and receipt-gated `+0` reviews ([`ledger.ts`](./src/server/reputation/ledger.ts)). |
+| **Live attack simulations** | Impersonation, Fake reviews, and Bad work exercise shared verifier/discovery/auditor paths and pure evaluators ([`scenarioEvaluator.ts`](./src/server/runner/scenarioEvaluator.ts)). |
+| **Human Stop and Freeze** | Authoritative freeze and cooperative cancellation via persisted state, work-token rotation, `AbortController`, and `FOR UPDATE` guards ([`orchestrator.ts`](./src/server/runner/orchestrator.ts)). |
+| **Real-time SSE audit trail** | Persisted `BIGSERIAL` events streamed via native SSE with `Last-Event-ID` / `afterId` cursor replay and 20s keepalives ([`bus.ts`](./src/server/events/bus.ts)). |
+| **Sandbox isolation** | Anonymous `trustmesh_sid` cookie (`HttpOnly`, `SameSite=Lax`, `Secure` in prod) mapped via HMAC-SHA256 hash ([`sandbox.ts`](./src/server/session/sandbox.ts)). |
+| **Counterfactual replay** | *"Why the next hire changed"* re-ranks an identical pre-failure pool to isolate reputation impact ([`engine.ts`](./src/server/discovery/engine.ts)). |
+| **Optional model-assisted planning** | Server-side `fetch` for Gemini (`gemini-2.5-flash`) / OpenAI (`gpt-4o-mini`) with Zod validation, 4.5s timeout, unsupported-goal rejection, and deterministic fallback ([`llm.ts`](./src/server/planner/llm.ts)). |
+
+---
+
+## Architecture
+
+TrustMesh runs as a **single TypeScript service** (React + Vite SPA served by Express over PostgreSQL) with logically distinct agents, shared defenses, and cross-cutting human cancellation boundaries.
+
+```mermaid
+flowchart TD
+    UI["Browser · React Mission Control & Native SVG Topology"]
+    API["Express API · Anonymous Sandbox Cookie (trustmesh_sid HMAC-SHA256)"]
+    ORCH["Scenario Orchestrator · Shared Pipeline"]
+
+    subgraph CORE["Three-Agent Verified Task (4 Core Agents, 1 Analyst Selected)"]
+        ST["1. Steward Prime\nValidate 6-Row Ledger & Goal Plan"]
+        DISC1["Runtime Discovery\nCapabilities · Freeze · Rank"]
+        HF1["Shared Ed25519 Handoff Verifier\nCanonical Envelope · Digest · Freshness · Nonce"]
+        AN["2. Selected Analyst (Nova or Vega)\nTypeScript Integer-Cent Aggregation"]
+        DISC2["Independent Auditor Discovery\nDistinct Owner Alias"]
+        HF2["Shared Ed25519 Handoff Verifier"]
+        AU["3. Auditor Veritas\nPostgreSQL SQL CTE Reconciliation"]
+        REP["Atomic Reputation Ledger\n+5 Verified / -15 Reject / +0 Repeat"]
+        REC["Recovery Selection\nExclude Failed Agent & Retry"]
+    end
+
+    subgraph ATTACKS["Separate Sandbox Attack Scenarios (Shared Defenses)"]
+        ATK1["Impersonation\nWrong Key Claiming Registered Identity"]
+        ATK2["Fake Reviews\n5 Invalid Attempts + 1 Valid Control"]
+        ATK3["Bad Work\nDisclosed Fixture · +$15.00 Inflation"]
+    end
+
+    CTRL["Cross-Cutting Human Controls (Stop Run & Authoritative Freeze)\nPersist State · Rotate active_work_token · Abort Controllers · FOR UPDATE"]
+    DB[("PostgreSQL (Neon / Local)\nsandboxes · agents · runs · run_ledger_rows\nassignments · handoffs · events · reputation_events")]
+    SSE["Native SSE Stream (/api/events/stream)\nOrdered BIGSERIAL Replay & Keepalive"]
+
+    UI <-->|"HTTP JSON + Cookie"| API
+    API --> ORCH
+    ORCH --> ST --> DISC1 --> HF1 --> AN --> DISC2 --> HF2 --> AU
+    AU -->|"SQL Match / Mismatch"| REP
+    REP -->|"Rejected Bad Work"| REC
+    REC -.->|"Re-enter Discovery"| DISC1
+
+    ATK1 -->|"Same Verifier"| HF1
+    ATK2 -->|"Same Review Gate"| REP
+    ATK3 -->|"Same Discovery & SQL Audit"| DISC1
+
+    CTRL -.->|"Enforced Across Execution & Commits"| ORCH
+    CTRL -.->|"Excludes Frozen Agents"| DISC1
+    CTRL -.->|"Blocks Frozen Senders"| HF1
+    CTRL -.->|"Transactional Guard"| REP
+
+    ORCH <--> DB
+    AU <--> DB
+    REP <--> DB
+    DB --> SSE -->|"Live Audit Feed"| UI
+```
+
+---
+
+## Security Model
+
+A verified Ed25519 signature establishes **attribution** under the server-managed registry; **correctness** is established independently by PostgreSQL SQL reconciliation over immutable stored rows.
+
+| Threat | Attack vector | Backend defense | Trust / state impact |
+| --- | --- | --- | --- |
+| **Impersonation** | `impostor-shadow` signs with its own key while claiming `analyst-nova`. | [`crypto.ts`](./src/server/identity/crypto.ts) verifies signature against claimed public key, digest, scope, permissions, and freeze; [`scenarioEvaluator.ts`](./src/server/runner/scenarioEvaluator.ts) checks both spoof rejection and genuine control. | Spoof rejected; `0` victim penalty; `0` unattributable attacker delta. |
+| **Fake reviews** | Shills, same-owner sybils, self-reviewers, or duplicate voters praise without valid work. | [`ledger.ts`](./src/server/reputation/ledger.ts) checks `submit_review`, distinct reviewer/target & `owner_alias`, matching `completion_receipts`, counterparty membership, and `UNIQUE(receipt_id, reviewer_agent_id)` ([`001_init.sql`](./src/server/db/migrations/001_init.sql)). | Invalid attempts rejected; valid independent control accepted with `+0` reputation. |
+| **Bad work** | `analyst-mirage` qualifies under a disclosed fixture and signs a `+$15.00` inflated report (`$120.00` vs `$105.00`). | Signature passes (attribution), then [`auditorSql.ts`](./src/server/verifier/auditorSql.ts) reconciles plan, totals, counts, order IDs, region set, and per-region metrics in SQL. | Report withheld; `analyst-mirage` penalized `-15` once (`52 → 37`, floor `0`); excluded from recovery. |
+| **Rogue or frozen agent** | Human freezes an agent or clicks **Stop run** mid-execution. | [`orchestrator.ts`](./src/server/runner/orchestrator.ts) persists freeze/stop first, rotates `active_work_token`, aborts controllers, and rechecks state `FOR UPDATE` before committing. | Cooperative cancellation blocks late commits; freeze survives scenarios and reloads. |
+| **Replay protection** | Re-submitting an old handoff envelope or stale payload. | Canonical 9-field envelope (`v`, `action`, `artifactDigest`, `nonce`, `recipientId`, `runId`, `sandboxId`, `senderId`, `timestampIso`), `5 min` max age / `30 s` future skew, and `handoffs.nonce UNIQUE` ([`001_init.sql`](./src/server/db/migrations/001_init.sql)). | Duplicate nonce or expired timestamp rejected transactionally. |
+
+**Honest boundaries:** Single-server AES-256-GCM key custody (no external HSM); unattributable spoof signatures never trigger guessed penalties; multi-owner offline collusion on novel inputs remains outside a single-server demo; **Stop run** is cooperative cancellation, not OS-level process termination.
+
+---
+
+## How Trust Changes the Next Decision
+
+[`src/server/discovery/engine.ts`](./src/server/discovery/engine.ts) filters candidates by sandbox, capabilities, permitted action, availability, freeze state, exclusions, and owner independence, then scores them via [`src/shared/policy.ts`](./src/shared/policy.ts):
 
 ```text
-Browser (React + Vite SPA + Live SSE)
-   │  HttpOnly signed anonymous cookie (trustmesh_sid)
-   ▼
-Express Server (src/server/app.ts)
- ├── session/sandbox.ts          Per-visitor isolated sandbox + rate limiter + key-rotation guard
- ├── registry/seed.ts            Separate Ed25519 identities for 4 core agents & 5 labeled attackers
- ├── identity/crypto.ts          Ed25519 signing/verification, SHA-256 canonical digests, AES-256-GCM at rest
- ├── discovery/engine.ts         Runtime capability/permission/availability/freeze/independence ranking + replay
- ├── agents/runtime.ts           Steward (validate + plan), Analyst (TypeScript aggregation), Faulty Analyst
- ├── planner/llm.ts              Optional server-only Gemini/OpenAI planning with Zod + 4.5s timeout + fallback
- ├── verifier/auditorSql.ts      Independent PostgreSQL SQL CTE aggregation over immutable run_ledger_rows
- ├── reputation/ledger.ts        Transactional at-most-once score deltas, anti-farming receipts, review gating
- ├── runner/scenarioEvaluator.ts Pure, unit-tested result evaluators (no hardcoded optimistic verdicts)
- ├── runner/orchestrator.ts      Shared pipeline for all 4 scenarios, checkpoints, Stop/Freeze, boot recovery
- └── events/bus.ts               Persisted BIGSERIAL events + per-sandbox SSE cursor streaming
+rankScore = reputation * 10 + min(completedJobs, 20)
 ```
 
-### Discovery & Reputation Methodology
-- **Eligibility filters**: `sandboxId` match, all required capabilities, permitted action, `availability === 'available'`, `isFrozen === false`, exclusion of prior/failed participants, and owner independence (`auditor.ownerAlias !== analyst.ownerAlias`).
-- **Ranking formula** (`src/shared/policy.ts`): `rankScore = reputation * 10 + min(completedJobs, 20)` with deterministic tie-break `handle ASC`.
-- **Reputation ledger & seeded baseline**: Default starting score is `50` (clamped `0–100`). To demonstrate non-trivial runtime ranking on a fresh visit, sandbox seeding initializes **Analyst Nova at `55`** (1 seeded synthetic baseline job), **Analyst Vega at `50`** (0 jobs), and **Mirage Analytics at `52`** (1 seeded synthetic baseline job, inactive in normal runs). All subsequent reputation changes (`+5` for independently verified completion, `-15` for attributable signed bad work) are earned solely through live execution and committed atomically in the verdict transaction (`UNIQUE(assignment_id, agent_id)`).
-- **Counterfactual replay ("Why the next hire changed")**: A controlled counterfactual experiment that keeps pre-failure candidate availability constant and recomputes rankings with updated reputation scores. Whether the `#1` winner actually changes depends on candidate eligibility and score deltas (it does not assume every run flips the winner).
-- **Anti-gaming rules**: Repeated identical `(agent, counterparty, input_digest)` completions earn `+0`; reviews require a verified completion receipt, independent counterparty, different owner, and unique `(receipt_id, reviewer_id)`, and **never mint extra reputation points**.
+Comparator order: **1.** higher `rankScore` → **2.** higher `reputation` → **3.** higher `completedJobs` → **4.** ascending `handle` (`localeCompare`).
 
-### Human Controls
-- **Authoritative Freeze**: Freezing an agent persists `is_frozen = TRUE`, excludes it from discovery, and cancels any active run assigned to it. No scenario, retry, or recovery handler can override a human freeze; unfreezing never resurrects cancelled work.
-- **Cooperative Stop**: Persists `status = 'stopped'`, rotates `active_work_token`, aborts pending model/checkpoint controllers, and rechecks run/agent state `FOR UPDATE` before committing any output, handoff, or score.
+### Reputation Rules ([`src/server/reputation/ledger.ts`](./src/server/reputation/ledger.ts))
+
+Bounded **`0–100`** (default baseline **`50`**), applied at most once per `(assignment_id, agent_id)` with repeat-input protection over `(sandbox_id, agent_id, counterparty_agent_id, input_digest)`.
+
+| Event | Impact |
+| --- | ---: |
+| Verified eligible completion (distinct resolved input/pair) | `+5` |
+| Attributable signed rejected work | `−15` |
+| Repeated identical collaboration (same pair + resolved digest) | `+0` |
+| Qualitative review (accepted or rejected) | `+0` |
+| Unattributable invalid signature | `+0` |
+
+> **Seeded starting history vs. live score:** Sandboxes seed **Analyst Nova at `55`** (`1` job), **Analyst Vega at `50`** (`0` jobs), and **Mirage Analytics at `52`** (`1` job, `unavailable` in normal runs) so initial ranking is non-trivial; the UI labels seeded history separately from live deltas.
+
+### Counterfactual Replay (*"Why the next hire changed"*)
+
+`computeNextHireReplay` holds pre-failure availability and freeze flags constant to isolate reputation impact. Fresh-sandbox **Bad work** example:
+
+| Agent | Before audit | After audit |
+| --- | ---: | ---: |
+| **Mirage Analytics** (`analyst-mirage`) | `52` (`#1`) | `37` (`#2`, `−15`) |
+| **Analyst Vega** (`analyst-vega`) | `50` (`#2`) | `50` (`#1`, `+0`) |
+
+Winner changes occur only when eligibility and updated scores warrant it; the counterfactual replay winner (`Analyst Vega`) is distinct from the live recovery partner (`Analyst Nova`).
 
 ---
 
-## Local Setup & Environment Configuration
+## Technology Stack
 
-### Prerequisites
-- Node.js 22+ (`npm 10+`)
-- PostgreSQL 16+ (local instance for development and a separate `_test` database for destructive integration tests)
+| Layer | Technology (Resolved) | Responsibility |
+| --- | --- | --- |
+| **Frontend** | React `19.3.1`, React DOM `19.3.1`, TypeScript `5.9.3`, Vite `6.4.6`, Lucide React `1.96.0`, Custom CSS | Dark-first Mission Control dashboard & responsive views |
+| **Visualization** | Native SVG + HTML nodes (`ResizeObserver`) | Measured directional connectors & edge verification states |
+| **Backend** | Node.js (`22` CI), Express `5.3.0`, `cookie-parser` `1.4.7` | Single-origin API, SPA hosting, orchestrator & SSE |
+| **Database** | PostgreSQL (`16` CI; Neon prod), `pg` `8.23.1` | Sandboxes, runs, immutable `run_ledger_rows`, SQL CTE audit |
+| **Cryptography** | Built-in `node:crypto` | Ed25519 sign/verify, SHA-256 digests, AES-256-GCM, HMAC-SHA256 |
+| **Validation** | Zod `3.25.76` | HTTP payload, env config & optional LLM response schemas |
+| **Real-time transport** | Native Server-Sent Events (`EventSource`) | Ordered `BIGSERIAL` event stream with cursor replay |
+| **Optional AI** | Server-side `fetch` (`gemini-2.5-flash` / `gpt-4o-mini`) | Optional goal planning & qualitative commentary (deterministic by default) |
+| **Testing & Tooling** | Vitest `3.2.7`, Playwright `1.66.1`, Supertest `7.3.2`, ESLint `9.39.5`, `tsx` `4.23.16`, `concurrently` `9.2.5` | Unit, isolated PostgreSQL integration, E2E & lint |
+| **Deployment** | Render Web Service + Neon PostgreSQL + GitHub Actions | Auto-deploy from `main` after CI checks pass; verified TLS |
 
-### Commands
+---
+
+## Local Setup
+
+**Prerequisites:** Node.js `22` (CI baseline), npm, and a running PostgreSQL instance (`16` tested in CI).
+
 ```bash
+# POSIX shell (macOS / Linux)
 git clone https://github.com/Tiku57/trustmesh-dumroo.git
 cd trustmesh-dumroo
-cp .env.example .env
-
 npm ci
-DATABASE_URL=postgresql://localhost:5432/trustmesh npm run migrate
-npm run build
-DATABASE_URL=postgresql://localhost:5432/trustmesh npm start
+createdb trustmesh   # skip if database already exists; adjust for local Postgres auth
+export DATABASE_URL=postgresql://localhost:5432/trustmesh
+npm run migrate
+npm run dev
 ```
-Open `http://127.0.0.1:3000`. Health readiness is served at `GET /healthz`.
 
-### Environment Variables (`.env.example`)
-| Variable | Required | Purpose |
-| --- | --- | --- |
-| `PORT` | No (`3000`) | HTTP listen port (`0.0.0.0`) |
-| `NODE_ENV` | No (`development`) | Enables `Secure` cookies and production behavior |
-| `DATABASE_URL` | Yes | PostgreSQL connection URL (verified TLS enabled for Neon/Render via `rejectUnauthorized: true`) |
-| `TEST_DATABASE_URL` | Tests only | Explicit local `_test`-suffixed DB URL required by destructive integration tests (refuses cloud/dev/prod DBs) |
-| `SESSION_SECRET` | Prod yes | HMAC-SHA256 secret signing visitor sandbox cookies |
-| `KEY_ENCRYPTION_SECRET` | Prod yes | AES-256-GCM key encrypting agent Ed25519 private keys at rest in PostgreSQL |
-| `GEMINI_API_KEY` / `OPENAI_API_KEY` | Optional | Enables live server-side AI planning & narrative drafting; when omitted or failing, runs in explicit **Deterministic fallback mode** |
+Frontend runs at `http://localhost:5173` (proxying `/api` and `/healthz` to Express at `http://localhost:3000`).
+
+```bash
+# Production build & start (runs compiled migrations before starting server)
+export DATABASE_URL=postgresql://localhost:5432/trustmesh
+npm run build
+npm start
+```
+
+> **Notes:** `build:server` uses POSIX `cp -r` for SQL migrations. [`config.ts`](./src/server/config.ts) reads `process.env` directly (no `dotenv` dependency), so export variables or pass `node --env-file=.env`. No `GEMINI_API_KEY` or `OPENAI_API_KEY` is needed.
 
 ---
 
-## Automated Tests
+## Testing
 
 ```bash
-# Typecheck + Lint + 65 Vitest tests (47 unit + 18 PostgreSQL integration) + Production Build
-TEST_DATABASE_URL=postgresql://localhost:5432/trustmesh_test npm run verify:all
+npm run typecheck
+npm run lint
+npm run test:unit
 
-# Playwright browser end-to-end suite (local production build)
+# Isolated disposable test DB (truncates sandbox tables; MUST be local and end in _test or -test)
+createdb trustmesh_test
+export TEST_DATABASE_URL=postgresql://localhost:5432/trustmesh_test
+npm run test:integration
+npm test
+
+# Typecheck + lint + Vitest + build (does not run Playwright E2E)
+npm run verify:all
+
+# Browser E2E (local build or live deployment)
+npm run build
+npx playwright install chromium
 DATABASE_URL=postgresql://localhost:5432/trustmesh npm run test:e2e
-
-# Playwright browser smoke suite against live HTTPS deployment
 E2E_BASE_URL=https://trustmesh-dumroo.onrender.com npm run test:e2e
 ```
 
-CI runs automatically on push and PR via [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) using a disposable `postgres:16-alpine` service container and no private model keys. Render is configured to **Auto-Deploy After CI Checks Pass**.
+**Verified totals (`9d4fa1b`):** **75/75** Vitest tests (`57` unit + `18` isolated PostgreSQL integration) and **5/5** Playwright E2E flows passing locally, in [GitHub Actions CI](./.github/workflows/ci.yml), and against live Render production.
 
 ---
 
-## Honest Limitations & AI Usage Disclosure
+## API Reference
 
-- **Single-server key custody**: Agent Ed25519 private keys are encrypted at rest in PostgreSQL and never exposed to clients or logs, but all agents execute within one backend trust boundary (intentionally omitted blockchain/HSM complexity to keep the system explainable in a 15-minute live finalist interview).
-- **Unattributed impersonation**: When a forged signature fails against the claimed agent's public key, TrustMesh rejects with `0` victim penalty and `0` attacker penalty rather than guessing attribution.
-- **Multi-owner collusion**: Same-owner checks and repeated-input `+0` caps stop naive sybils, but distinct external owners collaborating offline on novel inputs remain a known limitation without external identity proofing.
-- **Free-tier sleep**: Render's free Web Service spins down after 15 idle minutes (~30–50s wake latency).
-- **Current production AI mode**: The live Render deployment currently operates in **Deterministic fallback mode** (no `GEMINI_API_KEY` configured on Render). Live Gemini planning (`gemini-2.5-flash`) is ready via server-side `GEMINI_API_KEY` configuration and is never claimed to have executed when running deterministically.
-- **AI disclosure**: Built with ChatGPT (initial architecture/rubric planning) and Antigravity/Gemini (implementation, tests, and audit remediation). Every AI mistake, independent reviewer finding, and fix is logged transparently in [`docs/AI_LOG.md`](./docs/AI_LOG.md).
+All `/api/*` routes are scoped to the caller's anonymous sandbox via the `trustmesh_sid` cookie. Validation enforces `editableQuantity` / `quantityOverride` in `1–999` and `goalText` length `3–240`. Representative error codes: `400`, `404`, `409`, `429` (30 runs/min per sandbox), `503`.
+
+<details>
+<summary>View all 11 HTTP endpoints</summary>
+
+| Method & Path | Request Payload / Query | Authoritative Express Response |
+| --- | --- | --- |
+| `GET /healthz` | — | `200`: `{ ok: true, database: "ready", latencyMs }` · `503`: `{ ok: false, database: "unavailable", latencyMs }` |
+| `GET /api/workspace` | — | `200`: `WorkspaceState` |
+| `PATCH /api/sandbox/settings` | `{ editableQuantity?: 1..999, selectedGoal?: "auto" \| "regional_net_revenue" \| "refund_impact_by_region", goalText?: string }` | `200`: `WorkspaceState` |
+| `POST /api/sandbox/reset` | `{}` | `200`: `WorkspaceState` |
+| `POST /api/runs` | `{ scenarioType: "verified_report" \| "impersonation" \| "fake_reviews" \| "bad_work", stepMode?: boolean, quantityOverride?: 1..999, selectedGoal?: GoalSelectionMode, goalText?: string }` | `201`: `{ runId, run, workspace }` |
+| `GET /api/runs/:runId` | `:runId` (UUID) | `200`: `RunSummary` |
+| `POST /api/runs/:runId/step` | `{}` | `200`: `{ resumed: true, workspace }` (`409` if not paused) |
+| `POST /api/runs/stop` | `{ runId?: UUID }` | `200`: `{ stoppedRunId, stopped, workspace }` |
+| `POST /api/agents/:agentId/freeze` | `{ frozen: boolean }` | `200`: `{ handle, isFrozen, cancelledRunId, workspace }` |
+| `GET /api/events?afterId=<n>` | `afterId` (`>= 0`) | `200`: `{ events, lastEventId }` (up to `200` records) |
+| `GET /api/events/stream?afterId=<n>` | `afterId` query or `Last-Event-ID` header | `200` `text/event-stream`: replays up to `200` missed `EvidenceEvent` frames (`id` + `data`), live pushes, `: keepalive` every `20s` |
+
+</details>
+
+---
+
+## Project Structure
+
+<details>
+<summary>Explore the implementation</summary>
+
+```text
+trustmesh/
+├── .env.example
+├── .github/workflows/ci.yml
+├── render.yaml
+├── docs/{AI_LOG.md,FINALIST.md,VERIFICATION.md}
+├── submission/TrustMesh-Proposal.pdf
+├── src/
+│   ├── shared/{ledgerFixture.ts,policy.ts,types.ts}
+│   ├── server/
+│   │   ├── index.ts                              # Boot migrations, interrupted-run recovery, HTTP listen
+│   │   ├── app.ts                                # Express 5 API, Zod validation, SSE & SPA serving
+│   │   ├── config.ts                             # Environment parsing & secret derivation
+│   │   ├── agents/runtime.ts                     # Steward, honest Analyst & faulty Analyst runtimes
+│   │   ├── db/{migrate.ts,pool.ts,migrations/001_init.sql}
+│   │   ├── discovery/engine.ts                   # Filtering, 4-tier comparator & counterfactual replay
+│   │   ├── events/bus.ts                         # Persisted BIGSERIAL events & SSE pub/sub
+│   │   ├── identity/crypto.ts                    # Ed25519 sign/verify, AES-256-GCM, SHA-256 digests
+│   │   ├── planner/llm.ts                        # Deterministic parser & optional Gemini/OpenAI fetch
+│   │   ├── registry/seed.ts                      # 4 core agents + 5 labeled sandbox attackers
+│   │   ├── reputation/ledger.ts                  # Transactional deltas, receipts & review gating
+│   │   ├── runner/{orchestrator.ts,scenarioEvaluator.ts}
+│   │   ├── session/sandbox.ts                    # Anonymous HMAC cookie isolation & rate limiter
+│   │   └── verifier/auditorSql.ts                # Independent PostgreSQL SQL CTE reconciliation
+│   └── client/
+│       ├── App.tsx, api.ts, index.html, main.tsx, styles.css
+│       ├── lib/{eventPresentation.ts,scenarioPresentation.ts,topology.ts}
+│       └── components/
+│           ├── ActionBar.tsx, RunOutcomeStrip.tsx, NetworkTopology.tsx
+│           ├── AgentNode.tsx, AgentInspector.tsx, AgentRoster.tsx
+│           ├── ResultCard.tsx, NextHireReplay.tsx, WorkflowPanel.tsx
+│           └── EvidenceTimeline.tsx, StatusBadge.tsx, ToastRegion.tsx, WorkspaceSkeleton.tsx
+└── tests/
+    ├── unit/                                     # 7 pure unit suites (57 tests)
+    ├── integration/trustmesh.integration.test.ts # Isolated PostgreSQL suite (18 tests)
+    └── e2e/trustmesh.spec.ts                     # Playwright browser suite (5 flows)
+```
+
+</details>
+
+---
+
+## Documentation & AI Usage Disclosure
+
+- **Proposal:** [`submission/TrustMesh-Proposal.pdf`](./submission/TrustMesh-Proposal.pdf)
+- **AI Log:** [`docs/AI_LOG.md`](./docs/AI_LOG.md) (transparent log of ChatGPT planning, Antigravity/Gemini implementation, independent reviewer findings, bugs caught, and fixes)
+- **Verification & Finalist Prep:** [`docs/VERIFICATION.md`](./docs/VERIFICATION.md) · [`docs/FINALIST.md`](./docs/FINALIST.md)
+
+Built by **Aaditya Sattawan** (`Tiku57`) for **Dumroo 24-Hour Hackathon 2026**.
