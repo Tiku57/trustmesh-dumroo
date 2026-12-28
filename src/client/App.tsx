@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CircleStop, Clock, Play, RotateCcw } from 'lucide-react';
 import type {
   EvidenceEvent,
   GoalSelectionMode,
@@ -13,11 +14,35 @@ import {
   stopActiveRun,
   toggleFreezeAgent,
 } from './api.js';
-import { ResultCard } from './components/ResultCard.js';
-import { NextHireReplayPanel } from './components/NextHireReplay.js';
-import { AgentRoster } from './components/AgentRoster.js';
-import { WorkflowPanel } from './components/WorkflowPanel.js';
+import { ActionBar } from './components/ActionBar.js';
+import { AgentInspector } from './components/AgentInspector.js';
 import { EvidenceTimeline } from './components/EvidenceTimeline.js';
+import { NetworkTopology } from './components/NetworkTopology.js';
+import { NextHireReplayPanel } from './components/NextHireReplay.js';
+import { ResultCard } from './components/ResultCard.js';
+import { ToastRegion, type ToastMessage } from './components/ToastRegion.js';
+import { WorkflowPanel } from './components/WorkflowPanel.js';
+import { WorkspaceSkeleton } from './components/WorkspaceSkeleton.js';
+
+function TrustMeshMark() {
+  return (
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 32 32"
+      fill="none"
+      aria-hidden="true"
+      style={{ flexShrink: 0 }}
+    >
+      <rect width="32" height="32" rx="7" fill="#151518" stroke="rgba(255,255,255,0.16)" />
+      <path d="M9 11L16 16L23 11M16 16V23" stroke="#A1A1AA" strokeWidth="1.75" strokeLinecap="round" />
+      <circle cx="9" cy="11" r="2.75" fill="#FAFAFA" />
+      <circle cx="23" cy="11" r="2.75" fill="#FAFAFA" />
+      <circle cx="16" cy="23" r="2.75" fill="#FAFAFA" />
+      <circle cx="16" cy="16" r="3" fill="#34D399" />
+    </svg>
+  );
+}
 
 export function App() {
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
@@ -34,8 +59,25 @@ export function App() {
     'Compute net revenue by region and identify the top region.'
   );
 
+  // Mission Control UI state (purely presentational)
+  const [inspectedAgentId, setInspectedAgentId] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
   const lastEventIdRef = useRef(0);
   const initializedDraftRef = useRef(false);
+  const inspectorTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  const pushToast = useCallback((tone: ToastMessage['tone'], text: string) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts([{ id, tone, text }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3200);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
 
   const refreshWorkspace = useCallback(async (syncDraft = false) => {
     const state = await fetchWorkspace();
@@ -48,6 +90,18 @@ export function App() {
     }
     return state;
   }, []);
+
+  const loadInitialWorkspace = useCallback(() => {
+    setLoading(true);
+    setErrorBanner(null);
+    return refreshWorkspace()
+      .catch((err) => {
+        setErrorBanner(err instanceof Error ? err.message : 'Failed to load TrustMesh workspace.');
+      })
+      .finally(() => {
+        setLoading(false);
+      });
+  }, [refreshWorkspace]);
 
   // Initial workspace load (opens directly into a populated sandbox)
   useEffect(() => {
@@ -123,6 +177,35 @@ export function App() {
   const isRunActive = activeRun?.status === 'running' || activeRun?.status === 'paused';
   const isPaused = activeRun?.status === 'paused';
 
+  const inspectedAgent = useMemo(
+    () => workspace?.agents.find((a) => a.id === inspectedAgentId) ?? null,
+    [workspace?.agents, inspectedAgentId]
+  );
+
+  const agentCounts = useMemo(() => {
+    const list = workspace?.agents ?? [];
+    const core = list.filter((a) => !a.isAttacker).length;
+    const attackers = list.filter((a) => a.isAttacker).length;
+    const frozen = list.filter((a) => a.isFrozen).length;
+    return { core, attackers, frozen };
+  }, [workspace?.agents]);
+
+  const handleInspectAgent = useCallback(
+    (agentId: string, triggerEl: HTMLButtonElement | null) => {
+      setInspectedAgentId((cur) => {
+        if (cur === agentId) return null;
+        inspectorTriggerRef.current = triggerEl;
+        return agentId;
+      });
+    },
+    []
+  );
+
+  const handleCloseInspector = useCallback(() => {
+    setInspectedAgentId(null);
+    inspectorTriggerRef.current?.focus();
+  }, []);
+
   const handleRunScenario = async (
     scenarioType: ScenarioType,
     overrides?: { editableQuantity?: number; selectedGoal?: GoalSelectionMode; goalText?: string }
@@ -143,7 +226,15 @@ export function App() {
       setDraftGoal(res.workspace.selectedGoal);
       setDraftGoalText(res.workspace.goalText);
       const outcome = res.workspace.activeRun?.status ?? 'running';
-      setStatusMessage(`Server confirmed scenario "${scenarioType}": status is ${outcome}.`);
+      const msg = `Server confirmed scenario "${scenarioType}": status is ${outcome}.`;
+      setStatusMessage(msg);
+      if (outcome === 'paused') {
+        pushToast('neutral', `Paused at checkpoint: ${res.workspace.activeRun?.pausedAtStage ?? 'handoff'}`);
+      } else if (outcome === 'verified') {
+        pushToast('verified', scenarioType === 'bad_work' ? 'Bad work blocked & recovered.' : 'Verified report confirmed.');
+      } else if (outcome === 'rejected') {
+        pushToast('danger', 'Attack rejected by server verification.');
+      }
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to start scenario.');
     } finally {
@@ -160,6 +251,7 @@ export function App() {
       lastEventIdRef.current = res.workspace.lastEventId;
       setWorkspace(res.workspace);
       setStatusMessage('Server confirmed checkpoint step resumed.');
+      pushToast('neutral', 'Checkpoint resumed.');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Could not resume step.');
     } finally {
@@ -178,6 +270,9 @@ export function App() {
       setStatusMessage(
         res.stopped ? 'Server confirmed run stopped and work tokens invalidated.' : 'No active run was running.'
       );
+      if (res.stopped) {
+        pushToast('danger', 'Run stopped & active work tokens invalidated.');
+      }
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to stop run.');
     } finally {
@@ -192,9 +287,9 @@ export function App() {
       const res = await toggleFreezeAgent(agentId, frozen);
       lastEventIdRef.current = res.workspace.lastEventId;
       setWorkspace(res.workspace);
-      setStatusMessage(
-        `Server confirmed ${res.handle} is now ${res.isFrozen ? 'frozen' : 'unfrozen'}.`
-      );
+      const msg = `Server confirmed ${res.handle} is now ${res.isFrozen ? 'frozen' : 'unfrozen'}.`;
+      setStatusMessage(msg);
+      pushToast(res.isFrozen ? 'danger' : 'verified', `${res.handle} ${res.isFrozen ? 'frozen' : 'unfrozen'}.`);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to update freeze state.');
     } finally {
@@ -206,6 +301,7 @@ export function App() {
     setBusyAction('reset');
     setErrorBanner(null);
     setHighlightedEventId(null);
+    setInspectedAgentId(null);
     try {
       const state = await resetMySandbox();
       lastEventIdRef.current = state.lastEventId;
@@ -213,6 +309,7 @@ export function App() {
       setDraftGoal(state.selectedGoal);
       setDraftGoalText(state.goalText);
       setStatusMessage('Server confirmed your isolated sandbox has been reset.');
+      pushToast('neutral', 'Isolated sandbox reset.');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to reset sandbox.');
     } finally {
@@ -221,14 +318,7 @@ export function App() {
   };
 
   if (loading && !workspace) {
-    return (
-      <main className="workspace-shell">
-        <div className="panel">
-          <h1>Can three agents produce a report you can trust?</h1>
-          <p>Provisioning your isolated TrustMesh sandbox...</p>
-        </div>
-      </main>
-    );
+    return <WorkspaceSkeleton error={errorBanner} onRetry={() => void loadInitialWorkspace()} />;
   }
 
   return (
@@ -237,141 +327,157 @@ export function App() {
         Skip to workspace
       </a>
 
-      <header className="app-header">
-        <div className="header-inner">
-          <div className="header-top">
-            <div className="brand-row">
-              <span className="brand-tag">TrustMesh</span>
-              <h1>Can three agents produce a report you can trust?</h1>
+      {/* A. Global Header (~52px) */}
+      <header className="global-header">
+        <div className="global-header-inner">
+          <div className="header-brand">
+            <TrustMeshMark />
+            <span className="brand-wordmark">TrustMesh</span>
+            <span className="header-slash" aria-hidden="true">/</span>
+            <span className="header-context">Network</span>
+          </div>
+
+          {workspace && (
+            <div className="header-status-group">
+              <span className="stream-indicator" title="Server-Sent Events live stream">
+                <span
+                  className={`status-dot ${
+                    streamStatus === 'connected'
+                      ? 'dot-verified'
+                      : streamStatus === 'reconnecting'
+                        ? 'dot-warning'
+                        : 'dot-danger'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>
+                  {streamStatus === 'connected'
+                    ? 'Connected'
+                    : streamStatus === 'reconnecting'
+                      ? 'Reconnecting'
+                      : 'Offline'}
+                </span>
+              </span>
+
+              <details className="mode-disclosure">
+                <summary>
+                  <span>{workspace.llmAvailable ? 'Live AI' : 'Deterministic'}</span>
+                </summary>
+                <div className="mode-popover">
+                  <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBlockEnd: '4px' }}>
+                    Planner Execution Mode
+                  </div>
+                  <div>{workspace.llmModeLabel}</div>
+                </div>
+              </details>
+
+              <span className="sandbox-chip" title={`Isolated sandbox ID: ${workspace.sandboxId}`}>
+                {workspace.sandboxId.slice(0, 8)}
+              </span>
+
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost"
+                disabled={busyAction !== null}
+                onClick={() => void handleResetSandbox()}
+              >
+                <RotateCcw size={12} aria-hidden="true" />
+                <span>Reset my sandbox</span>
+              </button>
             </div>
-            {workspace && (
-              <div className="meta-strip">
-                <span>Isolated sandbox: <strong className="mono">{workspace.sandboxId.slice(0, 8)}</strong></span>
-                <span>{workspace.llmModeLabel}</span>
-              </div>
-            )}
-          </div>
-
-          <div className="action-toolbar" role="toolbar" aria-label="Scenario and control actions">
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={busyAction !== null}
-              onClick={() => void handleRunScenario('verified_report')}
-            >
-              Run verified report
-            </button>
-
-            <span className="toolbar-divider" aria-hidden="true" />
-
-            <button
-              type="button"
-              className="btn"
-              disabled={busyAction !== null}
-              onClick={() => void handleRunScenario('impersonation')}
-            >
-              Impersonation
-            </button>
-
-            <button
-              type="button"
-              className="btn"
-              disabled={busyAction !== null}
-              onClick={() => void handleRunScenario('fake_reviews')}
-            >
-              Fake reviews
-            </button>
-
-            <button
-              type="button"
-              className="btn"
-              disabled={busyAction !== null}
-              onClick={() => void handleRunScenario('bad_work')}
-            >
-              Bad work
-            </button>
-
-            <span className="toolbar-divider" aria-hidden="true" />
-
-            <button
-              type="button"
-              className="btn btn-stop"
-              disabled={!isRunActive || busyAction === 'stop'}
-              aria-describedby="stop-run-reason"
-              onClick={() => void handleStopRun()}
-            >
-              Stop run
-            </button>
-
-            <label className="step-toggle" htmlFor="step-mode-checkbox">
-              <input
-                id="step-mode-checkbox"
-                type="checkbox"
-                checked={stepMode}
-                onChange={(e) => setStepMode(e.target.checked)}
-              />
-              <span>Step through handoffs</span>
-            </label>
-
-            <button
-              type="button"
-              className="btn btn-subtle"
-              disabled={busyAction !== null}
-              onClick={() => void handleResetSandbox()}
-            >
-              Reset my sandbox
-            </button>
-          </div>
-
-          <div className="meta-strip">
-            <span id="stop-run-reason">
-              {isRunActive
-                ? 'Active run in progress — click Stop run to persist cancellation and invalidate active work tokens.'
-                : 'Stop run is inactive because no run is currently active. Enable "Step through handoffs" to pause and test Stop run or Freeze.'}
-            </span>
-          </div>
+          )}
         </div>
       </header>
+
+      {/* B. Workspace Title (~58px) */}
+      <div className="workspace-title-bar">
+        <div className="title-stack">
+          <span className="eyebrow-label">Agent Network</span>
+          <h1>Can three agents produce a report you can trust?</h1>
+        </div>
+
+        {workspace && (
+          <div className="workspace-meta-pills" aria-label="Network summary">
+            <span className="meta-stat">
+              <strong className="mono">{agentCounts.core}</strong> core agents
+            </span>
+            <span className="meta-stat">
+              <strong className="mono">{agentCounts.attackers}</strong> sandbox attackers
+            </span>
+            {agentCounts.frozen > 0 && (
+              <span className="meta-stat" style={{ borderColor: 'var(--danger-border)', color: 'var(--danger)' }}>
+                <strong className="mono">{agentCounts.frozen}</strong> frozen
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* C. Sticky Mission Control Action Bar */}
+      <ActionBar
+        busyAction={busyAction}
+        isRunActive={isRunActive}
+        stepMode={stepMode}
+        onToggleStepMode={setStepMode}
+        onRunScenario={(scenarioType) => void handleRunScenario(scenarioType)}
+        onStopRun={() => void handleStopRun()}
+      />
 
       <div aria-live="polite" className="visually-hidden">
         {statusMessage}
       </div>
 
-      <main id="main-workspace" className="workspace-shell" tabIndex={-1}>
-        <div className="primary-column">
+      {/* D. Main Two-Column Mission Control Workspace */}
+      <main id="main-workspace" className="mission-grid" tabIndex={-1}>
+        <div className="mission-main">
           {errorBanner && (
             <div className="banner-error" role="alert">
-              {errorBanner}
+              <span>{errorBanner}</span>
             </div>
           )}
 
           {isPaused && activeRun && (
-            <div className="banner-pause" role="status" data-testid="checkpoint-banner">
-              <div>
-                <strong>Paused at backend checkpoint:</strong>{' '}
-                <span className="mono">{activeRun.pausedAtStage}</span>. Inspect the signed
-                handoff below, test <strong>Stop run</strong> or <strong>Freeze</strong> an agent,
-                or continue.
+            <div className="banner-checkpoint" role="status" data-testid="checkpoint-banner">
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <Clock size={15} aria-hidden="true" />
+                <span>
+                  <strong>Paused at checkpoint:</strong>{' '}
+                  <span className="mono">{activeRun.pausedAtStage}</span> — test{' '}
+                  <strong>Stop run</strong> or <strong>Freeze</strong>, or continue.
+                </span>
               </div>
-              <div style={{ display: 'flex', gap: '0.5rem' }}>
+              <div style={{ display: 'inline-flex', gap: '8px' }}>
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
                   disabled={busyAction !== null}
                   onClick={() => void handleContinueStep()}
                 >
-                  Continue next step
+                  <Play size={13} aria-hidden="true" />
+                  <span>Continue next step</span>
                 </button>
                 <button
                   type="button"
-                  className="btn btn-stop btn-sm"
+                  className="btn btn-danger-outline btn-sm"
                   disabled={busyAction !== null}
                   onClick={() => void handleStopRun()}
                 >
-                  Stop run
+                  <CircleStop size={13} aria-hidden="true" />
+                  <span>Stop run</span>
                 </button>
               </div>
             </div>
+          )}
+
+          {workspace && (
+            <NetworkTopology
+              agents={workspace.agents}
+              activeRun={activeRun}
+              inspectedAgentId={inspectedAgentId}
+              busyAction={busyAction}
+              onInspectAgent={handleInspectAgent}
+              onToggleFreeze={(agentId, frozen) => void handleToggleFreeze(agentId, frozen)}
+            />
           )}
 
           {activeRun?.resultCard && (
@@ -387,37 +493,36 @@ export function App() {
           {activeRun?.replay && <NextHireReplayPanel replay={activeRun.replay} />}
 
           {workspace && (
-            <>
-              <WorkflowPanel
-                editableQuantity={workspace.editableQuantity}
-                selectedGoal={draftGoal}
-                goalText={draftGoalText}
-                onGoalDraftChange={(nextGoal, nextText) => {
-                  setDraftGoal(nextGoal);
-                  setDraftGoalText(nextText);
-                }}
-                inclusionRules={workspace.inclusionRules}
-                ledgerPreview={workspace.ledgerPreview}
-                activeRun={activeRun}
-                busy={busyAction !== null}
-                onSaveAndRun={(params) =>
-                  void handleRunScenario('verified_report', params)
-                }
-              />
-
-              <AgentRoster
-                agents={workspace.agents}
-                busy={busyAction !== null}
-                onToggleFreeze={(agentId, frozen) => void handleToggleFreeze(agentId, frozen)}
-              />
-            </>
+            <WorkflowPanel
+              editableQuantity={workspace.editableQuantity}
+              selectedGoal={draftGoal}
+              goalText={draftGoalText}
+              onGoalDraftChange={(nextGoal, nextText) => {
+                setDraftGoal(nextGoal);
+                setDraftGoalText(nextText);
+              }}
+              inclusionRules={workspace.inclusionRules}
+              ledgerPreview={workspace.ledgerPreview}
+              activeRun={activeRun}
+              agents={workspace.agents}
+              inspectedAgentId={inspectedAgentId}
+              busy={busyAction !== null}
+              onInspectAgent={handleInspectAgent}
+              onSaveAndRun={(params) => void handleRunScenario('verified_report', params)}
+            />
           )}
         </div>
 
-        <div className="evidence-column">
+        {/* Right Rail: Contextual Inspector + Live Audit Feed */}
+        <div className="mission-rail">
+          {inspectedAgent && (
+            <AgentInspector agent={inspectedAgent} onClose={handleCloseInspector} />
+          )}
+
           {workspace && (
             <EvidenceTimeline
               events={workspace.events}
+              agents={workspace.agents}
               highlightedEventId={highlightedEventId}
               streamStatus={streamStatus}
               streamError={streamError}
@@ -425,6 +530,8 @@ export function App() {
           )}
         </div>
       </main>
+
+      <ToastRegion toasts={toasts} onDismiss={dismissToast} />
     </>
   );
 }

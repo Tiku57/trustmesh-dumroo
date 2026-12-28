@@ -1,147 +1,142 @@
 import React from 'react';
+import { Fingerprint, ShieldAlert } from 'lucide-react';
 import type { AgentProfile } from '../../shared/types.js';
+import { StatusBadge } from './StatusBadge.js';
 
 interface AgentRosterProps {
   agents: AgentProfile[];
-  busy: boolean;
-  onToggleFreeze: (agentId: string, frozen: boolean) => void;
+  inspectedAgentId: string | null;
+  onInspectAgent: (agentId: string, triggerEl: HTMLButtonElement | null) => void;
 }
 
-function AgentCard({
-  agent,
-  busy,
-  onToggleFreeze,
+function shortFp(fp: string): string {
+  if (fp.length <= 18) return fp;
+  return `${fp.slice(0, 10)}…${fp.slice(-6)}`;
+}
+
+function AgentDirectoryTable({
+  agents,
+  caption,
+  inspectedAgentId,
+  onInspectAgent,
 }: {
-  agent: AgentProfile;
-  busy: boolean;
-  onToggleFreeze: (agentId: string, frozen: boolean) => void;
+  agents: AgentProfile[];
+  caption: string;
+  inspectedAgentId: string | null;
+  onInspectAgent: (agentId: string, triggerEl: HTMLButtonElement | null) => void;
 }) {
   return (
-    <article
-      className={`agent-card${agent.isAttacker ? ' is-attacker' : ''}${agent.isFrozen ? ' is-frozen' : ''}`}
-      data-testid={`agent-card-${agent.handle}`}
-    >
-      <div className="agent-card-top">
-        <div>
-          <div className="agent-name">{agent.displayName}</div>
-          <div className="agent-handle">
-            {agent.handle} · {agent.roleType}
-          </div>
-        </div>
-        <div className="rep-badge" title="Current reputation score (0-100)">
-          Rep {agent.reputation}
-        </div>
-      </div>
-
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
-        {agent.isAttacker && (
-          <span className="status-pill status-rejected">Sandbox attacker</span>
-        )}
-        {agent.isFrozen ? (
-          <span className="status-pill status-stopped">Frozen</span>
-        ) : (
-          <span
-            className={`status-pill ${agent.availability === 'available' ? 'status-verified' : 'status-neutral'}`}
-          >
-            {agent.availability}
-          </span>
-        )}
-        <span className="status-pill status-neutral">Jobs: {agent.completedJobs}</span>
-      </div>
-
-      <dl className="agent-meta-list">
-        <dt>Owner</dt>
-        <dd>{agent.ownerAlias}</dd>
-        <dt>Capabilities</dt>
-        <dd>{agent.capabilities.join(', ')}</dd>
-        <dt>Permitted</dt>
-        <dd>{agent.permittedActions.join(', ')}</dd>
-        <dt>Key FP</dt>
-        <dd className="mono">{agent.keyFingerprint}</dd>
-      </dl>
-
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginTop: 'auto' }}>
-        <button
-          type="button"
-          className={`btn btn-sm ${agent.isFrozen ? 'btn-primary' : 'btn-subtle'}`}
-          aria-pressed={agent.isFrozen}
-          aria-label={`${agent.isFrozen ? 'Unfreeze' : 'Freeze'} ${agent.displayName}`}
-          disabled={busy}
-          onClick={() => onToggleFreeze(agent.id, !agent.isFrozen)}
-        >
-          {agent.isFrozen ? 'Unfreeze' : 'Freeze'}
-        </button>
-
-        {agent.recentHistory.length > 0 && (
-          <span className="control-hint">
-            Last delta:{' '}
-            {agent.recentHistory[0]!.delta >= 0
-              ? `+${agent.recentHistory[0]!.delta}`
-              : agent.recentHistory[0]!.delta}
-          </span>
-        )}
-      </div>
-
-      <details className="disclosure">
-        <summary>Reputation history ({agent.recentHistory.length})</summary>
-        <div className="disclosure-body">
-          {agent.recentHistory.length === 0 ? (
-            <p style={{ margin: 0 }} className="control-hint">
-              No score changes yet (starts at 50).
-            </p>
-          ) : (
-            <ul className="history-list">
-              {agent.recentHistory.map((h) => (
-                <li key={h.id}>
-                  <strong>
-                    {h.scoreBefore} → {h.scoreAfter} ({h.delta >= 0 ? `+${h.delta}` : h.delta})
-                  </strong>{' '}
-                  — {h.reason}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </details>
-    </article>
+    <div className="table-wrapper" tabIndex={0} role="region" aria-label={caption}>
+      <table className="data-table">
+        <caption>{caption}</caption>
+        <thead>
+          <tr>
+            <th scope="col">Agent</th>
+            <th scope="col">Owner</th>
+            <th scope="col">Capabilities &amp; Permissions</th>
+            <th scope="col">Ed25519 Key</th>
+            <th scope="col">Rep / Jobs</th>
+            <th scope="col">State</th>
+            <th scope="col">Details</th>
+          </tr>
+        </thead>
+        <tbody>
+          {agents.map((agent) => {
+            const hasSeeded = agent.recentHistory.some(
+              (h) => h.runId === null && h.reason.toLowerCase().includes('seeded')
+            );
+            return (
+              <tr
+                key={agent.id}
+                className={inspectedAgentId === agent.id ? 'row-highlight' : undefined}
+              >
+                <th scope="row">
+                  <div style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+                    {agent.displayName}
+                  </div>
+                  <div className="subtle-text mono">
+                    {agent.handle} · {agent.roleType}
+                  </div>
+                </th>
+                <td>{agent.ownerAlias}</td>
+                <td>
+                  <div className="mono" style={{ fontSize: '11.5px' }}>
+                    {agent.capabilities.join(', ')}
+                  </div>
+                  <div className="subtle-text mono" style={{ fontSize: '11px' }}>
+                    Permitted: {agent.permittedActions.join(', ')}
+                  </div>
+                </td>
+                <td className="mono" title={agent.keyFingerprint}>
+                  {shortFp(agent.keyFingerprint)}
+                </td>
+                <td className="mono">
+                  <strong>{agent.reputation}</strong> / {agent.completedJobs}
+                  {hasSeeded && (
+                    <div className="subtle-text" style={{ fontFamily: 'var(--font-sans)' }}>
+                      Seeded history
+                    </div>
+                  )}
+                </td>
+                <td>
+                  {agent.isFrozen ? (
+                    <StatusBadge tone="danger" label="Frozen" icon="frozen" />
+                  ) : (
+                    <StatusBadge
+                      tone={agent.availability === 'available' ? 'verified' : 'warning'}
+                      label={agent.availability}
+                    />
+                  )}
+                </td>
+                <td>
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-ghost"
+                    onClick={(e) => onInspectAgent(agent.id, e.currentTarget)}
+                  >
+                    Inspect
+                  </button>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
-export function AgentRoster({ agents, busy, onToggleFreeze }: AgentRosterProps) {
+export function AgentRoster({ agents, inspectedAgentId, onInspectAgent }: AgentRosterProps) {
   const coreAgents = agents.filter((a) => !a.isAttacker);
   const attackerAgents = agents.filter((a) => a.isAttacker);
 
   return (
-    <section className="panel" aria-labelledby="agents-heading">
-      <div className="panel-header">
-        <h2 id="agents-heading">Agent identities &amp; permissions</h2>
-        <span className="control-hint">
-          Separate server-managed Ed25519 keys · Freeze excludes from discovery &amp; stops active work
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+      <div className="subtle-text" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+        <Fingerprint size={14} aria-hidden="true" />
+        <span>
+          Separate server-managed Ed25519 keys · Use Freeze / Unfreeze directly on topology nodes.
         </span>
       </div>
 
-      <div className="agent-grid">
-        {coreAgents.map((agent) => (
-          <AgentCard
-            key={agent.id}
-            agent={agent}
-            busy={busy}
-            onToggleFreeze={onToggleFreeze}
-          />
-        ))}
+      <AgentDirectoryTable
+        agents={coreAgents}
+        caption={`Core network agents (${coreAgents.length})`}
+        inspectedAgentId={inspectedAgentId}
+        onInspectAgent={onInspectAgent}
+      />
+
+      <div className="subtle-text" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+        <ShieldAlert size={14} aria-hidden="true" />
+        <span>Labeled sandbox attacker accounts (inactive in normal verified runs)</span>
       </div>
 
-      <h3>Labeled sandbox attacker accounts (inactive in normal runs)</h3>
-      <div className="agent-grid">
-        {attackerAgents.map((agent) => (
-          <AgentCard
-            key={agent.id}
-            agent={agent}
-            busy={busy}
-            onToggleFreeze={onToggleFreeze}
-          />
-        ))}
-      </div>
-    </section>
+      <AgentDirectoryTable
+        agents={attackerAgents}
+        caption={`Sandbox attack identities (${attackerAgents.length})`}
+        inspectedAgentId={inspectedAgentId}
+        onInspectAgent={onInspectAgent}
+      />
+    </div>
   );
 }
