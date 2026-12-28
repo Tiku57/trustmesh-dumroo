@@ -271,7 +271,13 @@ test.describe('TrustMesh end-to-end judge walkthrough', () => {
     await expect(page.getByTestId('network-topology')).toBeVisible();
     await expect(page.getByTestId('agent-card-analyst-nova')).toBeVisible();
 
-    // Simulate transient GET /api/workspace failure after an SSE state-change event
+    const novaId = await page.getByTestId('agent-card-analyst-nova').getAttribute('data-agent-id');
+    expect(novaId).toBeTruthy();
+
+    // Wait until SSE stream shows Connected so agent_frozen arrives live over SSE
+    await expect(page.locator('.global-header')).toContainText('Connected');
+
+    // Simulate transient GET /api/workspace failure when SSE triggers structured workspace sync
     await page.route('**/api/workspace', async (route) => {
       await route.fulfill({
         status: 503,
@@ -280,9 +286,12 @@ test.describe('TrustMesh end-to-end judge walkthrough', () => {
       });
     });
 
-    // Triggering Freeze emits agent_frozen over SSE, which invokes structured workspace sync
-    await page.getByRole('button', { name: 'Freeze Analyst Nova' }).click();
-    await expect(page.getByRole('button', { name: 'Unfreeze Analyst Nova' })).toBeVisible();
+    // Trigger an authorized freeze in the same sandbox via Playwright API context (simulating another tab);
+    // the current page learns about it via the real SSE `agent_frozen` frame and attempts GET /api/workspace.
+    const freezeRes = await page.request.post(`/api/agents/${novaId}/freeze`, {
+      data: { frozen: true },
+    });
+    expect(freezeRes.ok()).toBe(true);
 
     // Sync warning banner appears while preserving the last confirmed workspace
     const syncBanner = page.getByTestId('sync-warning-banner');
@@ -292,7 +301,7 @@ test.describe('TrustMesh end-to-end judge walkthrough', () => {
     // Restore /api/workspace and recover via Retry sync (or automatic retry)
     await page.unroute('**/api/workspace');
     const retryBtn = syncBanner.getByRole('button', { name: /Retry sync/ });
-    if (await retryBtn.isVisible() && await retryBtn.isEnabled()) {
+    if ((await retryBtn.isVisible()) && (await retryBtn.isEnabled())) {
       await retryBtn.click();
     }
     await expect(syncBanner).toHaveCount(0);
