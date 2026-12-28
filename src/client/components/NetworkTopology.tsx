@@ -9,9 +9,11 @@ import { StatusBadge } from './StatusBadge.js';
 interface NetworkTopologyProps {
   agents: AgentProfile[];
   activeRun: RunSummary | null;
+  liveRunId: string | null;
   events: EvidenceEvent[];
   inspectedAgentId: string | null;
-  busyAction: string | null;
+  freezingAgentIds: ReadonlySet<string>;
+  disableFreezeAll: boolean;
   onInspectAgent: (agentId: string, triggerEl: HTMLButtonElement | null) => void;
   onToggleFreeze: (agentId: string, frozen: boolean) => void;
 }
@@ -26,14 +28,29 @@ interface MeasuredEdge {
 export function NetworkTopology({
   agents,
   activeRun,
+  liveRunId,
   events,
   inspectedAgentId,
-  busyAction,
+  freezingAgentIds,
+  disableFreezeAll,
   onInspectAgent,
   onToggleFreeze,
 }: NetworkTopologyProps) {
   const topology = useMemo(() => deriveTopology(agents, activeRun), [agents, activeRun]);
-  const verdict = useMemo(() => presentActiveRun(activeRun, events), [activeRun, events]);
+  const verdict = useMemo(() => {
+    // If SSE announced a newer live running run before POST /api/runs returned, display Executing
+    if (liveRunId && activeRun?.id !== liveRunId) {
+      return {
+        primaryLabel: 'Executing',
+        primaryTone: 'warning' as const,
+        primaryIcon: 'activity' as const,
+        secondaryLabel: null,
+        secondaryTone: null,
+        secondaryIcon: 'none' as const,
+      };
+    }
+    return presentActiveRun(activeRun, events);
+  }, [activeRun, events, liveRunId]);
 
   const [showAllAttackers, setShowAllAttackers] = useState(false);
 
@@ -196,8 +213,6 @@ export function NetworkTopology({
     () => topology.edges.filter((e) => e.historicalWhenFrozen && e.historicalDescription),
     [topology.edges]
   );
-
-  const isBusy = busyAction !== null;
 
   return (
     <section
@@ -396,8 +411,8 @@ export function NetworkTopology({
                 key={t.agent.id}
                 telemetry={t}
                 isInspected={inspectedAgentId === t.agent.id}
-                isBusy={isBusy}
-                isPendingFreeze={busyAction === `freeze-${t.agent.id}`}
+                isBusy={disableFreezeAll || freezingAgentIds.has(t.agent.id)}
+                isPendingFreeze={freezingAgentIds.has(t.agent.id)}
                 nodeRef={registerNodeRef(t.agent.id)}
                 onInspect={onInspectAgent}
                 onToggleFreeze={onToggleFreeze}
@@ -416,8 +431,8 @@ export function NetworkTopology({
                 key={t.agent.id}
                 telemetry={t}
                 isInspected={inspectedAgentId === t.agent.id}
-                isBusy={isBusy}
-                isPendingFreeze={busyAction === `freeze-${t.agent.id}`}
+                isBusy={disableFreezeAll || freezingAgentIds.has(t.agent.id)}
+                isPendingFreeze={freezingAgentIds.has(t.agent.id)}
                 nodeRef={registerNodeRef(t.agent.id)}
                 onInspect={onInspectAgent}
                 onToggleFreeze={onToggleFreeze}
@@ -432,8 +447,8 @@ export function NetworkTopology({
                 key={t.agent.id}
                 telemetry={t}
                 isInspected={inspectedAgentId === t.agent.id}
-                isBusy={isBusy}
-                isPendingFreeze={busyAction === `freeze-${t.agent.id}`}
+                isBusy={disableFreezeAll || freezingAgentIds.has(t.agent.id)}
+                isPendingFreeze={freezingAgentIds.has(t.agent.id)}
                 nodeRef={registerNodeRef(t.agent.id)}
                 onInspect={onInspectAgent}
                 onToggleFreeze={onToggleFreeze}
@@ -484,8 +499,8 @@ export function NetworkTopology({
                   key={t.agent.id}
                   telemetry={t}
                   isInspected={inspectedAgentId === t.agent.id}
-                  isBusy={isBusy}
-                  isPendingFreeze={busyAction === `freeze-${t.agent.id}`}
+                  isBusy={disableFreezeAll || freezingAgentIds.has(t.agent.id)}
+                  isPendingFreeze={freezingAgentIds.has(t.agent.id)}
                   nodeRef={registerNodeRef(t.agent.id)}
                   onInspect={onInspectAgent}
                   onToggleFreeze={onToggleFreeze}

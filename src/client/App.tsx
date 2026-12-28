@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CircleStop, Clock, Play, RotateCcw } from 'lucide-react';
+import { CircleStop, Clock, Play, RefreshCw, RotateCcw } from 'lucide-react';
 import type {
   EvidenceEvent,
   GoalSelectionMode,
@@ -25,6 +25,12 @@ import { ToastRegion, type ToastMessage } from './components/ToastRegion.js';
 import { WorkflowPanel } from './components/WorkflowPanel.js';
 import { WorkspaceSkeleton } from './components/WorkspaceSkeleton.js';
 import { presentActiveRun } from './lib/scenarioPresentation.js';
+import {
+  SYNC_RETRY_DELAYS_MS,
+  TERMINAL_RUN_STATUSES,
+  mergeWorkspaceSnapshot,
+  processSseEventState,
+} from './lib/workspaceSync.js';
 
 function TrustMeshMark() {
   return (
@@ -61,6 +67,18 @@ export function App() {
     'Compute net revenue by region and identify the top region.'
   );
 
+  // Separated control busy states so Stop and Freeze stay actionable while a scenario is running
+  const [startingScenario, setStartingScenario] = useState<ScenarioType | null>(null);
+  const [stoppingRun, setStoppingRun] = useState(false);
+  const [steppingRun, setSteppingRun] = useState(false);
+  const [resettingSandbox, setResettingSandbox] = useState(false);
+  const [freezingAgentIds, setFreezingAgentIds] = useState<Set<string>>(() => new Set());
+  const [liveRunId, setLiveRunId] = useState<string | null>(null);
+
+  // Workspace synchronization failure recovery (P1)
+  const [syncWarning, setSyncWarning] = useState<string | null>(null);
+  const [syncRetrying, setSyncRetrying] = useState(false);
+
   // Mission Control UI state (purely presentational)
   const [inspectedAgentId, setInspectedAgentId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -68,6 +86,63 @@ export function App() {
   const lastEventIdRef = useRef(0);
   const initializedDraftRef = useRef(false);
   const inspectorTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const liveRunIdRef = useRef<string | null>(null);
+  const startSeqRef = useRef(0);
+  const syncInFlightRef = useRef(false);
+  const syncRetryTimerRef = useRef<number | null>(null);
+  const syncRetryAttemptRef = useRef(0);
+  const hadStreamErrorRef = useRef(false);
+
+  const updateLiveRunId = useCallback((next: string | null) => {
+    liveRunIdRef.current = next;
+    setLiveRunId(next);
+  }, []);
+
+  const clearSyncRetryTimer = useCallback(() => {
+    if (syncRetryTimerRef.current !== null) {
+      window.clearTimeout(syncRetryTimerRef.current);
+      syncRetryTimerRef.current = null;
+    }
+  }, []);
+
+  const applyWorkspaceSnapshot = useCallback(
+    (incoming: WorkspaceState, options?: { syncDraft?: boolean; allowReset?: boolean }) => {
+      let applied: WorkspaceState = incoming;
+      setWorkspace((prev) => {
+        const merged = mergeWorkspaceSnapshot(prev, incoming, { allowReset: options?.allowReset });
+        applied = merged;
+        lastEventIdRef.current = merged.lastEventId;
+        return merged;
+      });
+
+      const run = applied.activeRun;
+      if (run && (run.status === 'running' || run.status === 'paused')) {
+        updateLiveRunId(run.id);
+      } else if (
+        run &&
+        TERMINAL_RUN_STATUSES.has(run.status) &&
+        (!liveRunIdRef.current || liveRunIdRef.current === run.id)
+      ) {
+        updateLiveRunId(null);
+      } else if (options?.allowReset) {
+        updateLiveRunId(null);
+      }
+
+      if (options?.syncDraft || !initializedDraftRef.current) {
+        initializedDraftRef.current = true;
+        setDraftGoal(applied.selectedGoal);
+        setDraftGoalText(applied.goalText);
+      }
+
+      clearSyncRetryTimer();
+      syncRetryAttemptRef.current = 0;
+      setSyncWarning(null);
+      setSyncRetrying(false);
+
+      return applied;
+    },
+    [clearSyncRetryTimer, updateLiveRunId]
+  );
 
   const pushToast = useCallback((tone: ToastMessage['tone'], text: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -81,17 +156,58 @@ export function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const refreshWorkspace = useCallback(async (syncDraft = false) => {
-    const state = await fetchWorkspace();
-    lastEventIdRef.current = state.lastEventId;
-    setWorkspace(state);
-    if (syncDraft || !initializedDraftRef.current) {
-      initializedDraftRef.current = true;
-      setDraftGoal(state.selectedGoal);
-      setDraftGoalText(state.goalText);
-    }
-    return state;
-  }, []);
+  const refreshWorkspace = useCallback(
+    async (syncDraft = false) => {
+      const state = await fetchWorkspace();
+      return applyWorkspaceSnapshot(state, { syncDraft });
+    },
+    [applyWorkspaceSnapshot]
+  );
+
+  const syncWorkspaceWithRetry = useCallback(
+    async (options?: { manual?: boolean }) => {
+      if (syncInFlightRef.current) return;
+      syncInFlightRef.current = true;
+      clearSyncRetryTimer();
+      if (options?.manual) {
+        syncRetryAttemptRef.current = 0;
+        setSyncRetrying(true);
+      }
+
+      try {
+        await refreshWorkspace();
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : 'Unable to reach server.';
+        const attempt = syncRetryAttemptRef.current;
+        if (attempt < SYNC_RETRY_DELAYS_MS.length) {
+          const delayMs = SYNC_RETRY_DELAYS_MS[attempt]!;
+          syncRetryAttemptRef.current = attempt + 1;
+          setSyncWarning(
+            `Workspace state sync failed (${detail}). Retrying automatically…`
+          );
+          setSyncRetrying(true);
+          syncRetryTimerRef.current = window.setTimeout(() => {
+            syncRetryTimerRef.current = null;
+            void syncWorkspaceWithRetry();
+          }, delayMs);
+        } else {
+          setSyncRetrying(false);
+          setSyncWarning(
+            `Workspace state may be out of date (${detail}). Showing last confirmed state.`
+          );
+        }
+      } finally {
+        syncInFlightRef.current = false;
+      }
+    },
+    [clearSyncRetryTimer, refreshWorkspace]
+  );
+
+  useEffect(() => {
+    return () => {
+      clearSyncRetryTimer();
+    };
+  }, [clearSyncRetryTimer]);
 
   const loadInitialWorkspace = useCallback(() => {
     setLoading(true);
@@ -132,6 +248,11 @@ export function App() {
     es.onopen = () => {
       setStreamStatus('connected');
       setStreamError(null);
+      // After a reconnect, synchronize structured state so missed terminal/freeze transitions are restored
+      if (hadStreamErrorRef.current) {
+        hadStreamErrorRef.current = false;
+        void syncWorkspaceWithRetry();
+      }
     };
 
     es.onmessage = (msg) => {
@@ -150,15 +271,16 @@ export function App() {
           };
         });
 
-        // Refresh full structured state on terminal / checkpoint transitions
-        if (
-          ev.eventType === 'run_completed' ||
-          ev.eventType === 'run_stopped' ||
-          ev.eventType === 'checkpoint_paused' ||
-          ev.eventType === 'agent_frozen' ||
-          ev.eventType === 'agent_unfrozen'
-        ) {
-          void refreshWorkspace().catch(() => undefined);
+        const { nextLiveRunId, needsWorkspaceRefresh } = processSseEventState(
+          ev,
+          liveRunIdRef.current
+        );
+        if (nextLiveRunId !== liveRunIdRef.current) {
+          updateLiveRunId(nextLiveRunId);
+        }
+
+        if (needsWorkspaceRefresh) {
+          void syncWorkspaceWithRetry();
         }
       } catch {
         // Ignore malformed frame
@@ -166,6 +288,7 @@ export function App() {
     };
 
     es.onerror = () => {
+      hadStreamErrorRef.current = true;
       setStreamStatus('reconnecting');
       setStreamError('Live event stream disconnected; attempting to reconnect...');
     };
@@ -173,10 +296,14 @@ export function App() {
     return () => {
       es.close();
     };
-  }, [workspace?.sandboxId, refreshWorkspace]);
+  }, [workspace?.sandboxId, syncWorkspaceWithRetry, updateLiveRunId]);
 
   const activeRun = workspace?.activeRun ?? null;
-  const isRunActive = activeRun?.status === 'running' || activeRun?.status === 'paused';
+  const activeRunId =
+    activeRun?.status === 'running' || activeRun?.status === 'paused'
+      ? activeRun.id
+      : liveRunId;
+  const isRunActive = activeRunId !== null;
   const isPaused = activeRun?.status === 'paused';
 
   const inspectedAgent = useMemo(
@@ -212,9 +339,20 @@ export function App() {
     scenarioType: ScenarioType,
     overrides?: { editableQuantity?: number; selectedGoal?: GoalSelectionMode; goalText?: string }
   ) => {
+    if (startingScenario !== null || resettingSandbox) return;
+    const reqSeq = ++startSeqRef.current;
+    setStartingScenario(scenarioType);
     setBusyAction(scenarioType);
     setErrorBanner(null);
     setHighlightedEventId(null);
+
+    // Fallback discovery if SSE was reconnecting while POST /api/runs is still executing
+    const fallbackSyncTimer = window.setTimeout(() => {
+      if (startSeqRef.current === reqSeq && liveRunIdRef.current === null) {
+        void syncWorkspaceWithRetry();
+      }
+    }, 220);
+
     try {
       const res = await startScenario({
         scenarioType,
@@ -223,49 +361,61 @@ export function App() {
         selectedGoal: overrides?.selectedGoal ?? (scenarioType === 'verified_report' ? draftGoal : undefined),
         goalText: overrides?.goalText ?? (scenarioType === 'verified_report' ? draftGoalText : undefined),
       });
-      lastEventIdRef.current = res.workspace.lastEventId;
-      setWorkspace(res.workspace);
-      setDraftGoal(res.workspace.selectedGoal);
-      setDraftGoalText(res.workspace.goalText);
-      const outcome = res.workspace.activeRun?.status ?? 'running';
+      window.clearTimeout(fallbackSyncTimer);
+
+      const merged = applyWorkspaceSnapshot(res.workspace, { syncDraft: true });
+      const outcome = merged.activeRun?.status ?? 'running';
       const msg = `Server confirmed scenario "${scenarioType}": status is ${outcome}.`;
       setStatusMessage(msg);
-      const verdict = presentActiveRun(res.workspace.activeRun, res.workspace.events);
-      if (outcome !== 'running') {
+      const verdict = presentActiveRun(merged.activeRun, merged.events);
+      if (outcome !== 'running' && startSeqRef.current === reqSeq) {
         pushToast(verdict.toastTone, verdict.toastText);
       }
     } catch (err) {
+      window.clearTimeout(fallbackSyncTimer);
       setErrorBanner(err instanceof Error ? err.message : 'Failed to start scenario.');
     } finally {
-      setBusyAction(null);
+      window.clearTimeout(fallbackSyncTimer);
+      if (startSeqRef.current === reqSeq) {
+        setStartingScenario(null);
+        setBusyAction((cur) => (cur === scenarioType ? null : cur));
+      }
     }
   };
 
   const handleContinueStep = async () => {
-    if (!activeRun || activeRun.status !== 'paused') return;
+    if (!activeRun || activeRun.status !== 'paused' || steppingRun) return;
+    setSteppingRun(true);
     setBusyAction('step');
     setErrorBanner(null);
     try {
       const res = await stepRunCheckpoint(activeRun.id);
-      lastEventIdRef.current = res.workspace.lastEventId;
-      setWorkspace(res.workspace);
+      applyWorkspaceSnapshot(res.workspace);
       setStatusMessage('Server confirmed checkpoint step resumed.');
       pushToast('neutral', 'Checkpoint resumed.');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Could not resume step.');
     } finally {
-      setBusyAction(null);
+      setSteppingRun(false);
+      setBusyAction((cur) => (cur === 'step' ? null : cur));
     }
   };
 
   const handleStopRun = async () => {
-    if (!isRunActive) return;
+    const targetRunId = activeRunId;
+    if (!targetRunId || stoppingRun) return;
+    setStoppingRun(true);
     setBusyAction('stop');
     setErrorBanner(null);
     try {
-      const res = await stopActiveRun(activeRun?.id);
-      lastEventIdRef.current = res.workspace.lastEventId;
-      setWorkspace(res.workspace);
+      const res = await stopActiveRun(targetRunId);
+      applyWorkspaceSnapshot(res.workspace);
+      if (res.stopped) {
+        updateLiveRunId(null);
+        // Unblock scenario controls immediately if an earlier POST /api/runs is still draining
+        startSeqRef.current += 1;
+        setStartingScenario(null);
+      }
       setStatusMessage(
         res.stopped ? 'Server confirmed run stopped and work tokens invalidated.' : 'No active run was running.'
       );
@@ -275,50 +425,68 @@ export function App() {
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to stop run.');
     } finally {
-      setBusyAction(null);
+      setStoppingRun(false);
+      setBusyAction((cur) => (cur === 'stop' ? null : cur));
     }
   };
 
   const handleToggleFreeze = async (agentId: string, frozen: boolean) => {
-    setBusyAction(`freeze-${agentId}`);
+    if (resettingSandbox || freezingAgentIds.has(agentId)) return;
+    setFreezingAgentIds((prev) => {
+      const next = new Set(prev);
+      next.add(agentId);
+      return next;
+    });
     setErrorBanner(null);
     try {
       const res = await toggleFreezeAgent(agentId, frozen);
-      lastEventIdRef.current = res.workspace.lastEventId;
-      setWorkspace(res.workspace);
+      const merged = applyWorkspaceSnapshot(res.workspace);
+      if (merged.activeRun && TERMINAL_RUN_STATUSES.has(merged.activeRun.status)) {
+        if (liveRunIdRef.current === merged.activeRun.id) {
+          updateLiveRunId(null);
+        }
+        startSeqRef.current += 1;
+        setStartingScenario(null);
+      }
       const msg = `Server confirmed ${res.handle} is now ${res.isFrozen ? 'frozen' : 'unfrozen'}.`;
       setStatusMessage(msg);
       pushToast(res.isFrozen ? 'danger' : 'verified', `${res.handle} ${res.isFrozen ? 'frozen' : 'unfrozen'}.`);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to update freeze state.');
     } finally {
-      setBusyAction(null);
+      setFreezingAgentIds((prev) => {
+        const next = new Set(prev);
+        next.delete(agentId);
+        return next;
+      });
     }
   };
 
   const handleResetSandbox = async () => {
+    if (resettingSandbox || startingScenario !== null) return;
+    setResettingSandbox(true);
     setBusyAction('reset');
     setErrorBanner(null);
     setHighlightedEventId(null);
     setInspectedAgentId(null);
     try {
       const state = await resetMySandbox();
-      lastEventIdRef.current = state.lastEventId;
-      setWorkspace(state);
-      setDraftGoal(state.selectedGoal);
-      setDraftGoalText(state.goalText);
+      applyWorkspaceSnapshot(state, { syncDraft: true, allowReset: true });
       setStatusMessage('Server confirmed your isolated sandbox has been reset.');
       pushToast('neutral', 'Isolated sandbox reset.');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to reset sandbox.');
     } finally {
-      setBusyAction(null);
+      setResettingSandbox(false);
+      setBusyAction((cur) => (cur === 'reset' ? null : cur));
     }
   };
 
   if (loading && !workspace) {
     return <WorkspaceSkeleton error={errorBanner} onRetry={() => void loadInitialWorkspace()} />;
   }
+
+  const isScenarioBusy = startingScenario !== null || resettingSandbox;
 
   return (
     <>
@@ -377,7 +545,7 @@ export function App() {
               <button
                 type="button"
                 className="btn btn-xs btn-ghost"
-                disabled={busyAction !== null}
+                disabled={isScenarioBusy || stoppingRun}
                 onClick={() => void handleResetSandbox()}
               >
                 <RotateCcw size={12} aria-hidden="true" />
@@ -414,7 +582,8 @@ export function App() {
 
       {/* C. Sticky Mission Control Action Bar */}
       <ActionBar
-        busyAction={busyAction}
+        isScenarioBusy={isScenarioBusy}
+        isStopping={stoppingRun}
         isRunActive={isRunActive}
         stepMode={stepMode}
         onToggleStepMode={setStepMode}
@@ -435,6 +604,21 @@ export function App() {
             </div>
           )}
 
+          {syncWarning && (
+            <div className="banner-sync" role="status" data-testid="sync-warning-banner">
+              <span>{syncWarning}</span>
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost"
+                disabled={syncRetrying}
+                onClick={() => void syncWorkspaceWithRetry({ manual: true })}
+              >
+                <RefreshCw size={12} aria-hidden="true" />
+                <span>{syncRetrying ? 'Retrying…' : 'Retry sync'}</span>
+              </button>
+            </div>
+          )}
+
           {isPaused && activeRun && (
             <div className="banner-checkpoint" role="status" data-testid="checkpoint-banner">
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
@@ -449,7 +633,7 @@ export function App() {
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
-                  disabled={busyAction !== null}
+                  disabled={steppingRun || stoppingRun || resettingSandbox}
                   onClick={() => void handleContinueStep()}
                 >
                   <Play size={13} aria-hidden="true" />
@@ -458,7 +642,7 @@ export function App() {
                 <button
                   type="button"
                   className="btn btn-danger-outline btn-sm"
-                  disabled={busyAction !== null}
+                  disabled={stoppingRun || resettingSandbox}
                   onClick={() => void handleStopRun()}
                 >
                   <CircleStop size={13} aria-hidden="true" />
@@ -488,9 +672,11 @@ export function App() {
             <NetworkTopology
               agents={workspace.agents}
               activeRun={activeRun}
+              liveRunId={liveRunId}
               events={workspace.events}
               inspectedAgentId={inspectedAgentId}
-              busyAction={busyAction}
+              freezingAgentIds={freezingAgentIds}
+              disableFreezeAll={resettingSandbox}
               onInspectAgent={handleInspectAgent}
               onToggleFreeze={(agentId, frozen) => void handleToggleFreeze(agentId, frozen)}
             />
@@ -501,7 +687,7 @@ export function App() {
               card={activeRun.resultCard}
               activeRun={activeRun}
               events={workspace?.events}
-              busy={busyAction !== null}
+              busy={isScenarioBusy || busyAction === 'reset'}
               onJumpToEvent={(id) => setHighlightedEventId(id)}
               onRunAgain={() => void handleRunScenario(activeRun.scenarioType)}
               onResetSandbox={() => void handleResetSandbox()}
@@ -524,7 +710,7 @@ export function App() {
               activeRun={activeRun}
               agents={workspace.agents}
               inspectedAgentId={inspectedAgentId}
-              busy={busyAction !== null}
+              busy={isScenarioBusy}
               onInspectAgent={handleInspectAgent}
               onSaveAndRun={(params) => void handleRunScenario('verified_report', params)}
             />

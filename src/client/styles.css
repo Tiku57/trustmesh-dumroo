@@ -621,6 +621,20 @@ body {
   font-size: 13px;
 }
 
+.banner-sync {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 14px;
+  border-radius: var(--radius-node);
+  border: 1px solid var(--warning-border);
+  background: var(--warning-bg);
+  color: var(--warning);
+  font-size: 12.5px;
+}
+
 .banner-checkpoint {
   display: flex;
   flex-wrap: wrap;

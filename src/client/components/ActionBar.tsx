@@ -9,7 +9,8 @@ import {
 import type { ScenarioType } from '../../shared/types.js';
 
 interface ActionBarProps {
-  busyAction: string | null;
+  isScenarioBusy: boolean;
+  isStopping: boolean;
   isRunActive: boolean;
   stepMode: boolean;
   onToggleStepMode: (checked: boolean) => void;
@@ -18,15 +19,14 @@ interface ActionBarProps {
 }
 
 export function ActionBar({
-  busyAction,
+  isScenarioBusy,
+  isStopping,
   isRunActive,
   stepMode,
   onToggleStepMode,
   onRunScenario,
   onStopRun,
 }: ActionBarProps) {
-  const isBusy = busyAction !== null;
-
   return (
     <div className="action-bar-sticky">
       <div
@@ -38,7 +38,7 @@ export function ActionBar({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={isBusy}
+            disabled={isScenarioBusy}
             onClick={() => onRunScenario('verified_report')}
           >
             <Play size={15} aria-hidden="true" />
@@ -50,7 +50,7 @@ export function ActionBar({
           <button
             type="button"
             className="btn"
-            disabled={isBusy}
+            disabled={isScenarioBusy}
             onClick={() => onRunScenario('impersonation')}
           >
             <ShieldAlert size={15} aria-hidden="true" />
@@ -60,7 +60,7 @@ export function ActionBar({
           <button
             type="button"
             className="btn"
-            disabled={isBusy}
+            disabled={isScenarioBusy}
             onClick={() => onRunScenario('fake_reviews')}
           >
             <Users size={15} aria-hidden="true" />
@@ -70,7 +70,7 @@ export function ActionBar({
           <button
             type="button"
             className="btn"
-            disabled={isBusy}
+            disabled={isScenarioBusy}
             onClick={() => onRunScenario('bad_work')}
           >
             <TriangleAlert size={15} aria-hidden="true" />
@@ -93,12 +93,12 @@ export function ActionBar({
             <button
               type="button"
               className="btn btn-danger-outline"
-              disabled={!isRunActive || busyAction === 'stop'}
+              disabled={!isRunActive || isStopping}
               aria-describedby="stop-run-reason"
               onClick={onStopRun}
             >
               <CircleStop size={15} aria-hidden="true" />
-              <span>Stop run</span>
+              <span>{isStopping ? 'Stopping…' : 'Stop run'}</span>
             </button>
             <span id="stop-run-reason" className="stop-hint">
               {isRunActive ? 'Active run — stops immediately' : 'Available during an active run.'}

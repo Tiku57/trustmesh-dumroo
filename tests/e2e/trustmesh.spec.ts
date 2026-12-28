@@ -263,4 +263,39 @@ test.describe('TrustMesh end-to-end judge walkthrough', () => {
       expect(overflow).toBe(false);
     }
   });
+
+  test('displays visible sync warning on failed workspace refresh, preserves last confirmed state, and recovers on Retry sync', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await expect(page.getByTestId('network-topology')).toBeVisible();
+    await expect(page.getByTestId('agent-card-analyst-nova')).toBeVisible();
+
+    // Simulate transient GET /api/workspace failure after an SSE state-change event
+    await page.route('**/api/workspace', async (route) => {
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Simulated temporary workspace sync error' }),
+      });
+    });
+
+    // Triggering Freeze emits agent_frozen over SSE, which invokes structured workspace sync
+    await page.getByRole('button', { name: 'Freeze Analyst Nova' }).click();
+    await expect(page.getByRole('button', { name: 'Unfreeze Analyst Nova' })).toBeVisible();
+
+    // Sync warning banner appears while preserving the last confirmed workspace
+    const syncBanner = page.getByTestId('sync-warning-banner');
+    await expect(syncBanner).toBeVisible();
+    await expect(page.getByTestId('network-topology')).toBeVisible();
+
+    // Restore /api/workspace and recover via Retry sync (or automatic retry)
+    await page.unroute('**/api/workspace');
+    const retryBtn = syncBanner.getByRole('button', { name: /Retry sync/ });
+    if (await retryBtn.isVisible() && await retryBtn.isEnabled()) {
+      await retryBtn.click();
+    }
+    await expect(syncBanner).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Unfreeze Analyst Nova' })).toBeVisible();
+  });
 });
