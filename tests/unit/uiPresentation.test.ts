@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { AgentProfile, EvidenceEvent, RunSummary } from '../../src/shared/types.js';
+import type { AgentProfile, EvidenceEvent, RunSummary, ScenarioResultCard } from '../../src/shared/types.js';
 import { matchesAuditFilter, presentEvidenceEvent } from '../../src/client/lib/eventPresentation.js';
+import { presentActiveRun, presentScenarioCard } from '../../src/client/lib/scenarioPresentation.js';
 import { deriveTopology } from '../../src/client/lib/topology.js';
 
 function makeAgent(partial: Partial<AgentProfile> & { id: string; handle: string; displayName: string }): AgentProfile {
@@ -297,5 +298,247 @@ describe('deriveTopology pure helper', () => {
     const topo = deriveTopology([mirage, auditor], run);
     const edge = topo.edges.find((e) => e.fromHandle === 'analyst-mirage' && e.toHandle === 'auditor-veritas');
     expect(edge?.state).toBe('rejected');
+  });
+
+  it('marks historical handoff edges cleanly when an agent is later frozen', () => {
+    const steward = makeAgent({ id: 's1', handle: 'steward-prime', displayName: 'Steward Prime', roleType: 'steward' });
+    const novaFrozen = makeAgent({
+      id: 'n1',
+      handle: 'analyst-nova',
+      displayName: 'Analyst Nova',
+      isFrozen: true,
+    });
+    const run: RunSummary = {
+      id: 'run-hist',
+      scenarioType: 'verified_report',
+      status: 'verified',
+      stepMode: false,
+      pausedAtStage: null,
+      goalText: 'Compute net revenue',
+      plan: null,
+      inputLedger: [],
+      cleanedLedger: null,
+      finalReport: null,
+      auditorComparison: null,
+      resultCard: null,
+      replay: null,
+      discoveries: [],
+      handoffs: [
+        {
+          id: 'hf-hist-1',
+          runId: 'run-hist',
+          assignmentId: 'asg-hist',
+          stage: 'steward_to_analyst',
+          senderAgentId: 's1',
+          senderHandle: 'steward-prime',
+          claimedSenderId: 's1',
+          claimedSenderHandle: 'steward-prime',
+          recipientAgentId: 'n1',
+          recipientHandle: 'analyst-nova',
+          action: 'assign_analysis',
+          artifactKind: 'cleaned_ledger',
+          artifactDigest: 'abc123',
+          nonce: 'n-hist',
+          timestampIso: '2026-12-28T03:10:00.000Z',
+          verified: true,
+          verifierReason: 'Valid',
+          inputSummary: '',
+          outputSummary: '',
+          createdAt: '2026-12-28T03:10:00.000Z',
+        },
+      ],
+      createdAt: '2026-12-28T03:10:00.000Z',
+      updatedAt: '2026-12-28T03:10:00.000Z',
+      completedAt: '2026-12-28T03:10:01.000Z',
+    };
+    const topo = deriveTopology([steward, novaFrozen], run);
+    const edge = topo.edges.find((e) => e.fromHandle === 'steward-prime' && e.toHandle === 'analyst-nova');
+    expect(edge?.historicalWhenFrozen).toBe(true);
+    expect(edge?.historicalDescription).toBe('Previously verified handoff — agent currently frozen.');
+    const novaNode = topo.analysts.find((a) => a.agent.handle === 'analyst-nova');
+    expect(novaNode?.isVerifiedInRun).toBe(false);
+  });
+});
+
+function makeCard(partial: Partial<ScenarioResultCard>): ScenarioResultCard {
+  return {
+    scenario: 'verified_report',
+    outcome: 'verified',
+    headline: 'Test headline',
+    attemptedAction: 'Attempt',
+    policyDecision: 'Decision',
+    evidenceSummary: 'Evidence',
+    evidenceEventId: 1,
+    attackerName: null,
+    attackerScoreBefore: null,
+    attackerScoreAfter: null,
+    victimName: null,
+    victimScoreBefore: null,
+    victimScoreAfter: null,
+    nextAction: 'Next',
+    ...partial,
+  };
+}
+
+describe('scenarioPresentation verdict integrity', () => {
+  it('maps every defenseStatus accurately and NEVER labels failed defenses as Attack blocked', () => {
+    const failedImpersonation = presentScenarioCard(
+      makeCard({
+        scenario: 'impersonation',
+        outcome: 'rejected',
+        details: { defenseStatus: 'failed' },
+      })
+    );
+    expect(failedImpersonation.primaryLabel).toBe('DEFENSE FAILED');
+    expect(failedImpersonation.isDefenseFailed).toBe(true);
+    expect(failedImpersonation.primaryLabel.toLowerCase()).not.toContain('blocked');
+
+    const failedBadWork = presentScenarioCard(
+      makeCard({
+        scenario: 'bad_work',
+        outcome: 'rejected',
+        details: { defenseStatus: 'failed' },
+      })
+    );
+    expect(failedBadWork.primaryLabel).toBe('DEFENSE FAILED');
+    expect(failedBadWork.isDefenseFailed).toBe(true);
+    expect(failedBadWork.toastText).toContain('DEFENSE FAILED');
+
+    const passedImpersonation = presentScenarioCard(
+      makeCard({
+        scenario: 'impersonation',
+        outcome: 'rejected',
+        details: { defenseStatus: 'passed' },
+      })
+    );
+    expect(passedImpersonation.primaryLabel).toBe('Impersonation blocked');
+    expect(passedImpersonation.secondaryLabel).toBe('Control verified');
+
+    const passedFakeReviews = presentScenarioCard(
+      makeCard({
+        scenario: 'fake_reviews',
+        outcome: 'rejected',
+        details: { defenseStatus: 'passed' },
+      })
+    );
+    expect(passedFakeReviews.primaryLabel).toBe('Fake reviews rejected');
+    expect(passedFakeReviews.secondaryLabel).toBe('+0 trust gain');
+
+    const badWorkRecovered = presentScenarioCard(
+      makeCard({
+        scenario: 'bad_work',
+        outcome: 'verified',
+        details: { defenseStatus: 'passed_with_recovery' },
+      })
+    );
+    expect(badWorkRecovered.primaryLabel).toBe('Bad work blocked');
+    expect(badWorkRecovered.primaryTone).toBe('danger');
+    expect(badWorkRecovered.secondaryLabel).toBe('Recovered');
+    expect(badWorkRecovered.secondaryTone).toBe('verified');
+
+    const badWorkNoRecovery = presentScenarioCard(
+      makeCard({
+        scenario: 'bad_work',
+        outcome: 'rejected',
+        details: { defenseStatus: 'detected_without_recovery' },
+      })
+    );
+    expect(badWorkNoRecovery.primaryLabel).toBe('Bad work detected');
+    expect(badWorkNoRecovery.secondaryLabel).toBe('Recovery incomplete');
+    expect(badWorkNoRecovery.secondaryTone).toBe('warning');
+
+    const inconclusive = presentScenarioCard(
+      makeCard({
+        scenario: 'impersonation',
+        outcome: 'stopped',
+        details: { defenseStatus: 'inconclusive' },
+      })
+    );
+    expect(inconclusive.primaryLabel).toBe('Verification inconclusive');
+    expect(inconclusive.primaryTone).toBe('warning');
+
+    const prereq = presentScenarioCard(
+      makeCard({
+        scenario: 'bad_work',
+        outcome: 'stopped',
+        details: { defenseStatus: 'prerequisite_failed' },
+      })
+    );
+    expect(prereq.primaryLabel).toBe('Prerequisite unavailable');
+    expect(prereq.primaryTone).toBe('warning');
+
+    const incomplete = presentScenarioCard(
+      makeCard({
+        scenario: 'bad_work',
+        outcome: 'stopped',
+        details: { defenseStatus: 'incomplete' },
+      })
+    );
+    expect(incomplete.primaryLabel).toBe('Verification incomplete');
+    expect(incomplete.primaryTone).toBe('warning');
+  });
+
+  it('handles verified report, unsupported question, human stop, interrupted, and missing defenseStatus conservatively', () => {
+    const verified = presentScenarioCard(
+      makeCard({ scenario: 'verified_report', outcome: 'verified' })
+    );
+    expect(verified.primaryLabel).toBe('Report verified');
+    expect(verified.primaryTone).toBe('verified');
+
+    const unsupported = presentScenarioCard(
+      makeCard({
+        scenario: 'verified_report',
+        outcome: 'stopped',
+        details: { supported: false },
+      })
+    );
+    expect(unsupported.primaryLabel).toBe('Unsupported question');
+    expect(unsupported.isUnsupportedGoal).toBe(true);
+
+    const humanStopped = presentScenarioCard(
+      makeCard({ scenario: 'verified_report', outcome: 'stopped' }),
+      { hasHumanStopEvent: true }
+    );
+    expect(humanStopped.primaryLabel).toBe('Stopped by human control');
+    expect(humanStopped.isHumanStopped).toBe(true);
+
+    const genericStopped = presentScenarioCard(
+      makeCard({ scenario: 'verified_report', outcome: 'stopped' }),
+      { hasHumanStopEvent: false }
+    );
+    expect(genericStopped.primaryLabel).toBe('Run stopped');
+
+    const interrupted = presentScenarioCard(
+      makeCard({ scenario: 'verified_report', outcome: 'interrupted' })
+    );
+    expect(interrupted.primaryLabel).toBe('Run interrupted');
+
+    // Rejected run without defenseStatus (e.g. unexpected error) must NOT claim "Attack blocked"
+    const genericRejected = presentScenarioCard(
+      makeCard({ scenario: 'impersonation', outcome: 'rejected' })
+    );
+    expect(genericRejected.primaryLabel).toBe('Run rejected');
+    expect(genericRejected.primaryLabel.toLowerCase()).not.toContain('blocked');
+
+    // Idle & conservative fallback when resultCard is absent
+    expect(presentActiveRun(null).primaryLabel).toBe('Ready · Idle');
+  });
+
+  it('renders run_completed audit events concisely without inferring Attack blocked from rejected', () => {
+    const ev: EvidenceEvent = {
+      id: 42,
+      runId: 'run-x',
+      eventType: 'run_completed',
+      actorAgentId: null,
+      actorHandle: null,
+      summary: 'Very long multi-sentence summary that should not flood the compact feed row.',
+      payload: { status: 'rejected', outcome: 'rejected', evidenceEventId: 40 },
+      createdAt: '2026-12-28T03:05:00.000Z',
+    };
+    const view = presentEvidenceEvent(ev, new Map());
+    expect(view.title).toBe('Run finished');
+    expect(view.tone).toBe('neutral');
+    expect(view.keyFact).toBe('Outcome: rejected · Evidence #40');
+    expect(view.keyFact).not.toContain('Very long');
   });
 });

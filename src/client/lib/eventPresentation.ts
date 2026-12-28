@@ -107,7 +107,11 @@ export function presentEvidenceEvent(
         actorLine: claimed
           ? `Claimed ${nameFor(claimed, agentsByHandle)} → ${recipient} (unverified signer)`
           : `Unverified handoff → ${recipient}`,
-        keyFact: verifierReason ?? code ?? ev.summary,
+        keyFact: code
+          ? code.replace(/_/g, ' ')
+          : verifierReason
+            ? verifierReason.slice(0, 72)
+            : 'Invalid Ed25519 signature',
         badgeText: 'Blocked',
         digest,
         verifierReason,
@@ -211,7 +215,9 @@ export function presentEvidenceEvent(
         iconKey: 'trending-up',
         title: antiFarm ? 'Reputation capped (repeat)' : 'Reputation earned',
         actorLine: parts.length > 0 ? parts.join(' · ') : ev.actorHandle,
-        keyFact: antiFarm ? 'Identical resolved job between same parties (+0)' : ev.summary,
+        keyFact: antiFarm
+          ? 'Identical resolved job between same parties (+0)'
+          : 'Verified independent completion',
         badgeText: maxDelta > 0 ? `+${maxDelta}` : '+0',
         digest,
         verifierReason,
@@ -257,6 +263,11 @@ export function presentEvidenceEvent(
     case 'discovery_completed': {
       const stage = asString(p.stage);
       const selected = asString(p.selectedHandle);
+      const rankScore = asNumber(p.rankScore);
+      const eligibleCount = asNumber(p.eligibleCount);
+      const factParts: string[] = [];
+      if (rankScore !== null) factParts.push(`rankScore ${rankScore}`);
+      if (eligibleCount !== null) factParts.push(`${eligibleCount} eligible`);
       return {
         id: ev.id,
         category: 'handoffs',
@@ -266,7 +277,12 @@ export function presentEvidenceEvent(
         actorLine: stage
           ? `${stage.replace(/_/g, ' ')} → ${selected ? nameFor(selected, agentsByHandle) : 'none'}`
           : null,
-        keyFact: ev.summary,
+        keyFact:
+          factParts.length > 0
+            ? factParts.join(' · ')
+            : selected
+              ? `Selected ${nameFor(selected, agentsByHandle)}`
+              : 'No candidate passed policy filters',
         badgeText: selected ? 'Selected' : 'Halted',
         digest,
         verifierReason,
@@ -353,8 +369,10 @@ export function presentEvidenceEvent(
         tone: isInterrupted ? 'warning' : 'danger',
         iconKey: 'stop',
         title: isInterrupted ? 'Run interrupted' : 'Run stopped',
-        actorLine: 'Human control',
-        keyFact: asString(p.reason) ?? ev.summary,
+        actorLine: isInterrupted ? 'Server recovery' : 'Human control',
+        keyFact: isInterrupted
+          ? 'Recovered as interrupted on restart'
+          : 'Cancellation persisted · work tokens invalidated',
         badgeText: isInterrupted ? 'Interrupted' : 'Stopped',
         digest,
         verifierReason,
@@ -446,6 +464,7 @@ export function presentEvidenceEvent(
 
     case 'run_started': {
       const scenario = asString(p.scenarioType) ?? 'scenario';
+      const rowCount = asNumber(p.rowCount);
       return {
         id: ev.id,
         category: 'system',
@@ -453,7 +472,7 @@ export function presentEvidenceEvent(
         iconKey: 'play',
         title: `Run started · ${scenario.replace(/_/g, ' ')}`,
         actorLine: p.stepMode ? 'Step-through checkpoints ON' : 'Automatic execution',
-        keyFact: ev.summary,
+        keyFact: rowCount !== null ? `${rowCount} synthetic rows loaded` : 'Execution initialized',
         badgeText: null,
         digest,
         verifierReason,
@@ -462,23 +481,29 @@ export function presentEvidenceEvent(
     }
 
     case 'run_completed': {
+      // run_completed payload only contains { status, outcome, evidenceEventId } (no defenseStatus).
+      // Render conservatively without inferring "Attack blocked" from rejected or parsing summary text.
       const status = asString(p.status);
+      const outcome = asString(p.outcome) ?? status;
+      const evidenceId = asNumber(p.evidenceEventId);
+      const tone: EventTone =
+        outcome === 'verified'
+          ? 'verified'
+          : outcome === 'stopped' || outcome === 'interrupted'
+            ? 'warning'
+            : 'neutral';
+      const factParts: string[] = [];
+      if (outcome) factParts.push(`Outcome: ${outcome}`);
+      if (evidenceId !== null) factParts.push(`Evidence #${evidenceId}`);
       return {
         id: ev.id,
         category: 'system',
-        tone:
-          status === 'verified'
-            ? 'verified'
-            : status === 'rejected'
-              ? 'danger'
-              : status === 'stopped'
-                ? 'warning'
-                : 'neutral',
-        iconKey: status === 'verified' ? 'check' : 'activity',
+        tone,
+        iconKey: outcome === 'verified' ? 'check' : 'activity',
         title: 'Run finished',
-        actorLine: status ? `Final status: ${status}` : null,
-        keyFact: ev.summary,
-        badgeText: status ? status.toUpperCase() : null,
+        actorLine: null,
+        keyFact: factParts.length > 0 ? factParts.join(' · ') : 'Expand to inspect full verdict',
+        badgeText: outcome ? outcome.toUpperCase() : null,
         digest,
         verifierReason,
         timeLabel,

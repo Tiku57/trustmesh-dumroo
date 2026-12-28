@@ -11,11 +11,14 @@ import {
   ShieldX,
 } from 'lucide-react';
 import { formatCents } from '../../shared/ledgerFixture.js';
-import type { ScenarioResultCard } from '../../shared/types.js';
+import type { EvidenceEvent, RunSummary, ScenarioResultCard } from '../../shared/types.js';
+import { presentScenarioCard } from '../lib/scenarioPresentation.js';
 import { StatusBadge } from './StatusBadge.js';
 
 interface ResultCardProps {
   card: ScenarioResultCard;
+  activeRun?: RunSummary | null;
+  events?: EvidenceEvent[];
   busy: boolean;
   onJumpToEvent: (eventId: number) => void;
   onRunAgain: () => void;
@@ -62,13 +65,18 @@ function parseAttempts(v: unknown): ReviewAttemptRow[] {
 
 export function ResultCard({
   card,
+  activeRun,
+  events,
   busy,
   onJumpToEvent,
   onRunAgain,
   onResetSandbox,
 }: ResultCardProps) {
   const details = card.details ?? {};
-  const defenseStatus = asString(details.defenseStatus);
+  const hasHumanStopEvent = Boolean(
+    activeRun && events?.some((e) => e.runId === activeRun.id && e.eventType === 'run_stopped')
+  );
+  const verdict = presentScenarioCard(card, { run: activeRun ?? null, hasHumanStopEvent });
 
   const showAttackerScores =
     card.attackerName !== null &&
@@ -87,85 +95,11 @@ export function ResultCard({
   const recoveryReason = asString(details.recoveryReason);
   const reviewAttempts = parseAttempts(details.attempts);
 
-  const isBadWorkCaught =
-    card.scenario === 'bad_work' &&
-    (defenseStatus === 'passed_with_recovery' || defenseStatus === 'detected_without_recovery');
-
-  const isDefenseFailed = defenseStatus === 'failed';
-  const isInconclusiveOrPrereq =
-    defenseStatus === 'inconclusive' ||
-    defenseStatus === 'prerequisite_failed' ||
-    defenseStatus === 'incomplete';
-
-  const panelTone = (() => {
-    if (isDefenseFailed) return 'tone-danger';
-    if (isBadWorkCaught) return 'tone-danger';
-    if (isInconclusiveOrPrereq) return 'tone-warning';
-    if (card.scenario === 'verified_report' && card.outcome === 'verified') return 'tone-verified';
-    if (card.outcome === 'rejected') return 'tone-danger';
-    if (card.outcome === 'stopped' || card.outcome === 'interrupted') return 'tone-warning';
-    return 'tone-verified';
-  })();
-
-  const renderHeaderBadges = () => {
-    if (isDefenseFailed) {
-      return <StatusBadge tone="danger" label="DEFENSE FAILED" icon="danger" />;
-    }
-    if (card.scenario === 'bad_work' && defenseStatus === 'passed_with_recovery') {
-      return (
-        <div style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '6px' }}>
-          <StatusBadge tone="danger" label="BAD WORK BLOCKED" icon="blocked" />
-          <StatusBadge tone="verified" label="Recovered" icon="verified" />
-        </div>
-      );
-    }
-    if (card.scenario === 'bad_work' && defenseStatus === 'detected_without_recovery') {
-      return (
-        <div style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '6px' }}>
-          <StatusBadge tone="danger" label="BAD WORK BLOCKED" icon="blocked" />
-          <StatusBadge tone="warning" label="Recovery halted" icon="warning" />
-        </div>
-      );
-    }
-    if (card.scenario === 'impersonation' && defenseStatus === 'passed') {
-      return (
-        <div style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '6px' }}>
-          <StatusBadge tone="danger" label="Impersonation blocked" icon="blocked" />
-          <StatusBadge tone="verified" label="Control verified" icon="check" />
-        </div>
-      );
-    }
-    if (card.scenario === 'fake_reviews' && defenseStatus === 'passed') {
-      return (
-        <div style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '6px' }}>
-          <StatusBadge tone="danger" label="Fake reviews blocked" icon="blocked" />
-          <StatusBadge tone="verified" label="+0 trust gain" icon="check" />
-        </div>
-      );
-    }
-    if (defenseStatus === 'prerequisite_failed') {
-      return <StatusBadge tone="warning" label="Prerequisite not met" icon="warning" />;
-    }
-    if (defenseStatus === 'inconclusive' || defenseStatus === 'incomplete') {
-      return <StatusBadge tone="warning" label="Inconclusive" icon="warning" />;
-    }
-    switch (card.outcome) {
-      case 'verified':
-        return <StatusBadge tone="verified" label="Verified" icon="verified" />;
-      case 'rejected':
-        return <StatusBadge tone="danger" label="Rejected" icon="blocked" />;
-      case 'stopped':
-        return <StatusBadge tone="warning" label="Stopped" icon="warning" />;
-      case 'interrupted':
-        return <StatusBadge tone="warning" label="Interrupted" icon="warning" />;
-    }
-  };
-
   const renderLeadingIcon = () => {
-    if (isDefenseFailed || isBadWorkCaught || card.outcome === 'rejected') {
+    if (verdict.isDefenseFailed || verdict.primaryTone === 'danger') {
       return <ShieldX size={18} aria-hidden="true" style={{ color: 'var(--danger)', flexShrink: 0 }} />;
     }
-    if (isInconclusiveOrPrereq || card.outcome === 'stopped' || card.outcome === 'interrupted') {
+    if (verdict.primaryTone === 'warning') {
       return <ShieldAlert size={18} aria-hidden="true" style={{ color: 'var(--warning)', flexShrink: 0 }} />;
     }
     return <ShieldCheck size={18} aria-hidden="true" style={{ color: 'var(--verified)', flexShrink: 0 }} />;
@@ -178,7 +112,8 @@ export function ResultCard({
 
   return (
     <section
-      className={`panel outcome-panel ${panelTone}`}
+      id="result-card-section"
+      className={`panel outcome-panel ${verdict.panelTone}${verdict.isDefenseFailed ? ' is-critical' : ''}`}
       aria-labelledby="result-card-heading"
       data-testid="scenario-result-card"
     >
@@ -187,11 +122,24 @@ export function ResultCard({
           {renderLeadingIcon()}
           <h2 id="result-card-heading">{card.headline}</h2>
         </div>
-        {renderHeaderBadges()}
+        <div style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '6px' }}>
+          <StatusBadge
+            tone={verdict.primaryTone}
+            label={verdict.primaryLabel}
+            icon={verdict.primaryIcon}
+          />
+          {verdict.secondaryLabel && verdict.secondaryTone && (
+            <StatusBadge
+              tone={verdict.secondaryTone}
+              label={verdict.secondaryLabel}
+              icon={verdict.secondaryIcon}
+            />
+          )}
+        </div>
       </div>
 
       {/* Signature Bad-Work Financial Discrepancy Strip */}
-      {isBadWorkCaught && failedObservedCents !== null && failedExpectedCents !== null && (
+      {verdict.isBadWorkCaught && failedObservedCents !== null && failedExpectedCents !== null && (
         <div className="outcome-split-grid">
           <div className="metric-box tone-danger">
             <div className="metric-box-label">Submitted (withheld)</div>
@@ -246,7 +194,7 @@ export function ResultCard({
           {showVictimScores && (
             <div
               className={`metric-box ${
-                defenseStatus === 'passed_with_recovery' ||
+                verdict.defenseStatus === 'passed_with_recovery' ||
                 card.victimScoreAfter! > card.victimScoreBefore!
                   ? 'tone-verified'
                   : ''
@@ -254,7 +202,7 @@ export function ResultCard({
               data-testid="victim-score-delta"
             >
               <div className="metric-box-label">
-                {defenseStatus === 'passed_with_recovery'
+                {verdict.defenseStatus === 'passed_with_recovery'
                   ? 'Verified recovery'
                   : card.scenario === 'verified_report'
                     ? 'Verified partner'
@@ -270,7 +218,7 @@ export function ResultCard({
                   {formatSignedDelta(card.victimScoreBefore!, card.victimScoreAfter!)})
                 </span>
               </div>
-              {defenseStatus === 'passed_with_recovery' && recoveredNetCents !== null && (
+              {verdict.defenseStatus === 'passed_with_recovery' && recoveredNetCents !== null && (
                 <div className="metric-box-sub" style={{ color: 'var(--verified)' }}>
                   <CheckCircle2 size={12} aria-hidden="true" style={{ verticalAlign: '-2px', marginInlineEnd: '4px' }} />
                   {recoveredAnalyst ?? card.victimName} · {formatCents(recoveredNetCents)} verified
@@ -281,10 +229,21 @@ export function ResultCard({
         </div>
       )}
 
-      {defenseStatus === 'detected_without_recovery' && recoveryReason && (
-        <div className="metric-box" style={{ borderColor: 'var(--warning-border)', background: 'var(--warning-bg)', marginBlockEnd: '10px' }}>
-          <div className="metric-box-label" style={{ color: 'var(--warning)' }}>Recovery status</div>
-          <div className="metric-box-sub" style={{ color: 'var(--text-primary)' }}>{recoveryReason}</div>
+      {verdict.defenseStatus === 'detected_without_recovery' && recoveryReason && (
+        <div
+          className="metric-box"
+          style={{
+            borderColor: 'var(--warning-border)',
+            background: 'var(--warning-bg)',
+            marginBlockEnd: '10px',
+          }}
+        >
+          <div className="metric-box-label" style={{ color: 'var(--warning)' }}>
+            Recovery status
+          </div>
+          <div className="metric-box-sub" style={{ color: 'var(--text-primary)' }}>
+            {recoveryReason}
+          </div>
         </div>
       )}
 

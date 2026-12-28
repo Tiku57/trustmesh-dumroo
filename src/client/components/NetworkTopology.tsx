@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ChevronRight, Network, ShieldAlert } from 'lucide-react';
-import type { AgentProfile, RunSummary } from '../../shared/types.js';
+import { ChevronDown, ChevronRight, ChevronUp, Network, ShieldAlert } from 'lucide-react';
+import type { AgentProfile, EvidenceEvent, RunSummary } from '../../shared/types.js';
+import { presentActiveRun } from '../lib/scenarioPresentation.js';
 import { deriveTopology, type DerivedTopologyEdge } from '../lib/topology.js';
 import { AgentNode } from './AgentNode.js';
 import { StatusBadge } from './StatusBadge.js';
@@ -8,6 +9,7 @@ import { StatusBadge } from './StatusBadge.js';
 interface NetworkTopologyProps {
   agents: AgentProfile[];
   activeRun: RunSummary | null;
+  events: EvidenceEvent[];
   inspectedAgentId: string | null;
   busyAction: string | null;
   onInspectAgent: (agentId: string, triggerEl: HTMLButtonElement | null) => void;
@@ -24,14 +26,26 @@ interface MeasuredEdge {
 export function NetworkTopology({
   agents,
   activeRun,
+  events,
   inspectedAgentId,
   busyAction,
   onInspectAgent,
   onToggleFreeze,
 }: NetworkTopologyProps) {
   const topology = useMemo(() => deriveTopology(agents, activeRun), [agents, activeRun]);
+  const verdict = useMemo(() => presentActiveRun(activeRun, events), [activeRun, events]);
+
+  const [showAllAttackers, setShowAllAttackers] = useState(false);
+
+  const visibleAttackers = useMemo(() => {
+    if (showAllAttackers) return topology.attackers;
+    return topology.attackers.filter((t) => t.isRelevantAttacker || t.agent.isFrozen);
+  }, [showAllAttackers, topology.attackers]);
+
+  const hiddenAttackerCount = topology.attackers.length - visibleAttackers.length;
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  const stagesRef = useRef<HTMLDivElement | null>(null);
   const nodeElsRef = useRef<Map<string, HTMLElement>>(new Map());
   const [svgSize, setSvgSize] = useState({ width: 0, height: 0 });
   const [measuredEdges, setMeasuredEdges] = useState<MeasuredEdge[]>([]);
@@ -77,6 +91,11 @@ export function NetworkTopology({
     const cRect = canvas.getBoundingClientRect();
     if (cRect.width === 0 || cRect.height === 0) return;
 
+    const stagesBottom = stagesRef.current
+      ? stagesRef.current.getBoundingClientRect().bottom - cRect.top
+      : cRect.height * 0.62;
+    const corridorY = stagesBottom + 14;
+
     const next: MeasuredEdge[] = [];
     for (const edge of topology.edges) {
       const fromEl = nodeElsRef.current.get(edge.fromAgentId);
@@ -91,41 +110,32 @@ export function NetworkTopology({
       const toCenterX = tRect.left - cRect.left + tRect.width / 2;
       const toCenterY = tRect.top - cRect.top + tRect.height / 2;
 
-      let x1: number;
-      let y1: number;
-      let x2: number;
-      let y2: number;
+      const fromInAttackerLane = fromCenterY > stagesBottom;
+      const toInAttackerLane = toCenterY > stagesBottom;
+
       let pathD: string;
       let midX: number;
       let midY: number;
 
-      // Determine horizontal vs vertical anchor depending on relative layout
-      const horizontalDelta = toCenterX - fromCenterX;
-      if (Math.abs(horizontalDelta) > 60 && Math.abs(toCenterY - fromCenterY) < 160) {
-        if (horizontalDelta >= 0) {
-          x1 = fRect.right - cRect.left;
-          x2 = tRect.left - cRect.left;
-        } else {
-          x1 = fRect.left - cRect.left;
-          x2 = tRect.right - cRect.left;
-        }
-        y1 = fromCenterY;
-        y2 = toCenterY;
-        const dx = Math.max(Math.abs(x2 - x1) * 0.45, 24);
+      if (fromInAttackerLane || toInAttackerLane) {
+        // Cross-lane corridor routing: stays below unrelated core cards along corridorY
+        const x1 = fromCenterX;
+        const y1 = fromInAttackerLane ? fRect.top - cRect.top : fRect.bottom - cRect.top;
+        const x2 = toCenterX;
+        const y2 = toInAttackerLane ? tRect.top - cRect.top : tRect.bottom - cRect.top;
+        pathD = `M ${x1} ${y1} C ${x1} ${corridorY}, ${x2} ${corridorY}, ${x2} ${y2}`;
+        midX = (x1 + x2) / 2;
+        midY = corridorY;
+      } else {
+        // Core stage-to-stage horizontal connector through the 36-44px inter-column corridor
+        const horizontalDelta = toCenterX - fromCenterX;
+        const x1 = horizontalDelta >= 0 ? fRect.right - cRect.left : fRect.left - cRect.left;
+        const x2 = horizontalDelta >= 0 ? tRect.left - cRect.left : tRect.right - cRect.left;
+        const y1 = fromCenterY;
+        const y2 = toCenterY;
+        const dx = Math.max(Math.abs(x2 - x1) * 0.48, 16);
         const dir = horizontalDelta >= 0 ? 1 : -1;
         pathD = `M ${x1} ${y1} C ${x1 + dx * dir} ${y1}, ${x2 - dx * dir} ${y2}, ${x2} ${y2}`;
-        midX = (x1 + x2) / 2;
-        midY = (y1 + y2) / 2;
-      } else {
-        // Cross-lane connection (e.g., Sandbox attacker bottom lane -> core node above)
-        const goingUp = toCenterY < fromCenterY;
-        x1 = fromCenterX;
-        y1 = goingUp ? fRect.top - cRect.top : fRect.bottom - cRect.top;
-        x2 = toCenterX;
-        y2 = goingUp ? tRect.bottom - cRect.top : tRect.top - cRect.top;
-        const dy = Math.max(Math.abs(y2 - y1) * 0.45, 28);
-        const dirY = goingUp ? -1 : 1;
-        pathD = `M ${x1} ${y1} C ${x1} ${y1 + dy * dirY}, ${x2} ${y2 - dy * dirY}, ${x2} ${y2}`;
         midX = (x1 + x2) / 2;
         midY = (y1 + y2) / 2;
       }
@@ -148,10 +158,13 @@ export function NetworkTopology({
       ro.disconnect();
       window.removeEventListener('resize', measureConnections);
     };
-  }, [measureConnections]);
+  }, [measureConnections, visibleAttackers.length, showAllAttackers]);
 
-  const edgeStroke = (state: DerivedTopologyEdge['state']): string => {
-    switch (state) {
+  const edgeStroke = (edge: DerivedTopologyEdge): string => {
+    if (edge.historicalWhenFrozen) {
+      return 'rgba(161, 161, 170, 0.42)';
+    }
+    switch (edge.state) {
       case 'verified':
         return '#34D399';
       case 'rejected':
@@ -165,8 +178,9 @@ export function NetworkTopology({
     }
   };
 
-  const markerFor = (state: DerivedTopologyEdge['state']): string => {
-    switch (state) {
+  const markerFor = (edge: DerivedTopologyEdge): string => {
+    if (edge.historicalWhenFrozen) return 'url(#tm-arrow-historical)';
+    switch (edge.state) {
       case 'verified':
         return 'url(#tm-arrow-verified)';
       case 'rejected':
@@ -178,23 +192,10 @@ export function NetworkTopology({
     }
   };
 
-  const runStatusBadge = () => {
-    if (!activeRun) return <StatusBadge tone="neutral" label="Ready · Idle" icon="activity" />;
-    switch (activeRun.status) {
-      case 'verified':
-        return <StatusBadge tone="verified" label="Run verified" icon="verified" />;
-      case 'rejected':
-        return <StatusBadge tone="danger" label="Attack blocked" icon="blocked" />;
-      case 'paused':
-        return <StatusBadge tone="warning" label="Paused at checkpoint" icon="warning" />;
-      case 'running':
-        return <StatusBadge tone="warning" label="Executing" icon="activity" />;
-      case 'stopped':
-        return <StatusBadge tone="danger" label="Stopped" icon="blocked" />;
-      case 'interrupted':
-        return <StatusBadge tone="warning" label="Interrupted" icon="warning" />;
-    }
-  };
+  const historicalEdges = useMemo(
+    () => topology.edges.filter((e) => e.historicalWhenFrozen && e.historicalDescription),
+    [topology.edges]
+  );
 
   const isBusy = busyAction !== null;
 
@@ -208,7 +209,18 @@ export function NetworkTopology({
         <div className="panel-title-wrap">
           <Network size={16} aria-hidden="true" />
           <h2 id="topology-heading">Live Trust Topology</h2>
-          {runStatusBadge()}
+          <StatusBadge
+            tone={verdict.primaryTone}
+            label={verdict.primaryLabel}
+            icon={verdict.primaryIcon}
+          />
+          {verdict.secondaryLabel && verdict.secondaryTone && (
+            <StatusBadge
+              tone={verdict.secondaryTone}
+              label={verdict.secondaryLabel}
+              icon={verdict.secondaryIcon}
+            />
+          )}
         </div>
         <span className="subtle-text">
           Select any agent to inspect Ed25519 keys &amp; reputation history
@@ -236,6 +248,17 @@ export function NetworkTopology({
                 orient="auto-start-reverse"
               >
                 <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="rgba(255,255,255,0.28)" />
+              </marker>
+              <marker
+                id="tm-arrow-historical"
+                viewBox="0 0 10 10"
+                refX="8"
+                refY="5"
+                markerWidth="5"
+                markerHeight="5"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="rgba(161,161,170,0.52)" />
               </marker>
               <marker
                 id="tm-arrow-selected"
@@ -273,23 +296,37 @@ export function NetworkTopology({
             </defs>
 
             {measuredEdges.map(({ edge, pathD, midX, midY }) => {
-              const stroke = edgeStroke(edge.state);
+              const stroke = edgeStroke(edge);
               const isDashed =
                 edge.state === 'idle' ||
                 edge.state === 'severed' ||
                 edge.historicalWhenFrozen;
+              // Never animate active packet movement along a historical/frozen connection
               const isAnimating =
-                edge.handoff !== null && edge.handoff.id === animatingHandoffId;
+                !edge.historicalWhenFrozen &&
+                edge.handoff !== null &&
+                edge.handoff.id === animatingHandoffId;
 
               return (
-                <g key={edge.id}>
+                <g
+                  key={edge.id}
+                  data-edge-state={edge.historicalWhenFrozen ? 'historical' : edge.state}
+                  data-edge-endpoints={`${edge.fromHandle}->${edge.toHandle}`}
+                >
+                  <title>{edge.label}</title>
                   <path
                     d={pathD}
                     fill="none"
                     stroke={stroke}
-                    strokeWidth={edge.state === 'verified' || edge.state === 'rejected' ? 1.8 : 1.25}
+                    strokeWidth={
+                      edge.historicalWhenFrozen
+                        ? 1.35
+                        : edge.state === 'verified' || edge.state === 'rejected'
+                          ? 1.8
+                          : 1.25
+                    }
                     strokeDasharray={isDashed ? '5 5' : undefined}
-                    markerEnd={markerFor(edge.state)}
+                    markerEnd={markerFor(edge)}
                   />
                   {isAnimating && (
                     <path
@@ -300,7 +337,26 @@ export function NetworkTopology({
                       className="svg-packet-trail"
                     />
                   )}
-                  {edge.state === 'verified' && (
+                  {edge.historicalWhenFrozen && (
+                    <g transform={`translate(${midX}, ${midY})`}>
+                      <circle
+                        r="7"
+                        fill="#09090B"
+                        stroke="rgba(161,161,170,0.58)"
+                        strokeWidth="1.2"
+                        strokeDasharray="2.5 2"
+                      />
+                      <path
+                        d="M -2.5 0.2 L -0.6 2 L 2.8 -1.8"
+                        fill="none"
+                        stroke="rgba(161,161,170,0.72)"
+                        strokeWidth="1.3"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </g>
+                  )}
+                  {!edge.historicalWhenFrozen && edge.state === 'verified' && (
                     <g transform={`translate(${midX}, ${midY})`}>
                       <circle r="7.5" fill="#09090B" stroke="#34D399" strokeWidth="1.4" />
                       <path
@@ -313,7 +369,7 @@ export function NetworkTopology({
                       />
                     </g>
                   )}
-                  {edge.state === 'rejected' && (
+                  {!edge.historicalWhenFrozen && edge.state === 'rejected' && (
                     <g transform={`translate(${midX}, ${midY})`}>
                       <circle r="7.5" fill="#09090B" stroke="#FB7185" strokeWidth="1.4" />
                       <path
@@ -332,7 +388,7 @@ export function NetworkTopology({
         )}
 
         {/* Core 3-stage pipeline */}
-        <div className="topology-stages">
+        <div ref={stagesRef} className="topology-stages">
           <div className="topology-column">
             <div className="stage-caption">1 · Steward</div>
             {topology.stewards.map((t) => (
@@ -351,7 +407,9 @@ export function NetworkTopology({
 
           <div className="topology-column">
             <div className="stage-caption">
-              2 · Eligible Analysts <ChevronRight size={11} aria-hidden="true" style={{ verticalAlign: 'middle' }} /> Runtime Choice
+              2 · Eligible Analysts{' '}
+              <ChevronRight size={11} aria-hidden="true" style={{ verticalAlign: 'middle' }} />{' '}
+              Runtime Choice
             </div>
             {topology.analysts.map((t) => (
               <AgentNode
@@ -384,36 +442,69 @@ export function NetworkTopology({
           </div>
         </div>
 
-        {/* Bottom contextual lane: Sandbox Attackers */}
-        <div className="attacker-lane">
+        {/* Compact collapsible contextual lane: Sandbox Attackers */}
+        <div className="attacker-lane" data-testid="sandbox-attacker-lane">
           <div className="attacker-lane-head">
             <div className="panel-title-wrap">
               <ShieldAlert size={14} aria-hidden="true" style={{ color: 'var(--text-muted)' }} />
               <span className="stage-caption" style={{ margin: 0 }}>
-                Sandbox Attack Identities ({topology.attackers.length})
+                Sandbox attackers ({topology.attackers.length})
               </span>
+              {hiddenAttackerCount > 0 && (
+                <span className="subtle-text">
+                  · {visibleAttackers.length === 0 ? 'Inactive in normal runs' : `${hiddenAttackerCount} inactive hidden`}
+                </span>
+              )}
             </div>
-            <span className="subtle-text">
-              Isolated test accounts · Inactive in normal verified reports
-            </span>
+
+            <button
+              type="button"
+              className="btn btn-xs btn-ghost"
+              aria-expanded={showAllAttackers}
+              onClick={() => setShowAllAttackers((prev) => !prev)}
+            >
+              {showAllAttackers ? (
+                <>
+                  <ChevronUp size={13} aria-hidden="true" />
+                  <span>Hide inactive</span>
+                </>
+              ) : (
+                <>
+                  <ChevronDown size={13} aria-hidden="true" />
+                  <span>Show all</span>
+                </>
+              )}
+            </button>
           </div>
 
-          <div className="attacker-grid">
-            {topology.attackers.map((t) => (
-              <AgentNode
-                key={t.agent.id}
-                telemetry={t}
-                isInspected={inspectedAgentId === t.agent.id}
-                isBusy={isBusy}
-                isPendingFreeze={busyAction === `freeze-${t.agent.id}`}
-                nodeRef={registerNodeRef(t.agent.id)}
-                onInspect={onInspectAgent}
-                onToggleFreeze={onToggleFreeze}
-              />
-            ))}
-          </div>
+          {visibleAttackers.length > 0 && (
+            <div className="attacker-grid">
+              {visibleAttackers.map((t) => (
+                <AgentNode
+                  key={t.agent.id}
+                  telemetry={t}
+                  isInspected={inspectedAgentId === t.agent.id}
+                  isBusy={isBusy}
+                  isPendingFreeze={busyAction === `freeze-${t.agent.id}`}
+                  nodeRef={registerNodeRef(t.agent.id)}
+                  onInspect={onInspectAgent}
+                  onToggleFreeze={onToggleFreeze}
+                />
+              ))}
+            </div>
+          )}
         </div>
       </div>
+
+      {historicalEdges.length > 0 && (
+        <div className="historical-edge-note" role="note" data-testid="historical-frozen-note">
+          {historicalEdges.map((e) => (
+            <span key={e.id}>
+              <span className="mono">{e.fromHandle} → {e.toHandle}:</span> {e.historicalDescription}
+            </span>
+          ))}
+        </div>
+      )}
 
       <div className="topology-legend" aria-label="Topology route legend">
         <span className="legend-item">
@@ -432,6 +523,12 @@ export function NetworkTopology({
           <span className="legend-line rejected" aria-hidden="true" />
           Blocked / Rejected
         </span>
+        {historicalEdges.length > 0 && (
+          <span className="legend-item">
+            <span className="legend-line historical" aria-hidden="true" />
+            Historical (agent frozen)
+          </span>
+        )}
       </div>
     </section>
   );

@@ -12,6 +12,7 @@ export interface DerivedTopologyEdge {
   label: string;
   handoff: HandoffRecord | null;
   historicalWhenFrozen: boolean;
+  historicalDescription: string | null;
 }
 
 export interface AgentNodeTelemetry {
@@ -109,7 +110,7 @@ export function deriveTopology(
       isSelectedInRun: selectedIds.has(agent.id),
       isRejectedInRun: rejectedAgentIds.has(agent.id),
       isVerifiedInRun:
-        verifiedAgentIds.has(agent.id) && !rejectedAgentIds.has(agent.id),
+        !agent.isFrozen && verifiedAgentIds.has(agent.id) && !rejectedAgentIds.has(agent.id),
       isRelevantAttacker: agent.isAttacker && involvedAttackerIds.has(agent.id),
     };
   };
@@ -135,6 +136,11 @@ export function deriveTopology(
     const effectiveState: EdgeVisualState =
       state === 'idle' && frozenEndpoint ? 'severed' : state;
     const historicalWhenFrozen = Boolean(handoff && frozenEndpoint);
+    const historicalDescription = historicalWhenFrozen
+      ? state === 'verified'
+        ? 'Previously verified handoff — agent currently frozen.'
+        : 'Previously rejected handoff — agent currently frozen.'
+      : null;
     edgeMap.set(key, {
       id: key,
       fromAgentId: from.id,
@@ -142,9 +148,10 @@ export function deriveTopology(
       fromHandle: from.handle,
       toHandle: to.handle,
       state: effectiveState,
-      label: historicalWhenFrozen ? `${label} (historical; agent now frozen)` : label,
+      label: historicalDescription ?? label,
       handoff,
       historicalWhenFrozen,
+      historicalDescription,
     });
   };
 

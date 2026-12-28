@@ -92,11 +92,18 @@ test.describe('TrustMesh end-to-end judge walkthrough', () => {
 
     // 9. P0.3: Human freeze on Mirage Analytics survives Bad work and survives page reload
     await page.getByLabel('Step through handoffs').uncheck();
+    // Inactive sandbox attackers start collapsed; expand lane to freeze Mirage before starting Bad work
+    const showAllBtn = page.getByTestId('sandbox-attacker-lane').getByRole('button', { name: 'Show all' });
+    if (await showAllBtn.isVisible()) {
+      await showAllBtn.click();
+    }
     await page.getByRole('button', { name: 'Freeze Mirage Analytics' }).click();
     await expect(page.getByRole('button', { name: 'Unfreeze Mirage Analytics' })).toBeVisible();
     await page.getByRole('button', { name: 'Bad work' }).click();
     await expect(page.getByTestId('scenario-result-card')).toContainText('prerequisite not met');
+    await expect(page.getByTestId('run-outcome-strip')).toContainText('Prerequisite unavailable');
     await page.reload();
+    // Frozen attacker remains visible automatically across page reload
     await expect(page.getByRole('button', { name: 'Unfreeze Mirage Analytics' })).toBeVisible();
   });
 
@@ -132,40 +139,64 @@ test.describe('TrustMesh end-to-end judge walkthrough', () => {
     await pageB.reload();
     await expect(pageB.getByTestId('scenario-result-card')).toHaveCount(0);
     await expect(pageB.getByRole('button', { name: 'Freeze Analyst Nova' })).toBeVisible();
+    await pageB.getByTestId('sandbox-attacker-lane').getByRole('button', { name: 'Show all' }).click();
     await expect(pageB.getByTestId('agent-card-analyst-mirage')).toContainText('Rep 52');
 
     await ctxA.close();
     await ctxB.close();
   });
 
-  test('renders Live Trust Topology above the fold at 1280x720, opens inspector with Escape close, and filters audit feed', async ({
+  test('verifies above-the-fold layout at 1280x720 and 1366x768, compact outcome strip, collapsed attackers, historical frozen edges, and audit feed', async ({
     page,
   }) => {
+    for (const vp of [
+      { width: 1280, height: 720 },
+      { width: 1366, height: 768 },
+    ]) {
+      await page.setViewportSize(vp);
+      await page.goto('/');
+
+      // All 4 core agents visible; inactive attackers start collapsed
+      await expect(page.getByTestId('agent-card-steward-prime')).toBeVisible();
+      await expect(page.getByTestId('agent-card-analyst-nova')).toBeVisible();
+      await expect(page.getByTestId('agent-card-analyst-vega')).toBeVisible();
+      await expect(page.getByTestId('agent-card-auditor-veritas')).toBeVisible();
+      await expect(page.getByTestId('agent-card-analyst-mirage')).toHaveCount(0);
+
+      // Strict bounding-box fold check: all 4 scenario buttons, Stop run, at least one Freeze button, and Audit feed header are within the viewport
+      const foldCheck = await page.evaluate(() => {
+        const vh = window.innerHeight;
+        const buttons = Array.from(document.querySelectorAll('button'));
+        const findBtn = (label: string) =>
+          buttons.find((b) => (b.textContent ?? '').trim() === label);
+        const requiredBtns = ['Run verified report', 'Impersonation', 'Fake reviews', 'Bad work', 'Stop run'];
+        const allActionsInFold = requiredBtns.every((label) => {
+          const el = findBtn(label);
+          if (!el) return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= vh;
+        });
+        const freezeBtn = document.querySelector('button[aria-label="Freeze Analyst Nova"]');
+        const freezeInFold = Boolean(
+          freezeBtn &&
+            freezeBtn.getBoundingClientRect().top >= 0 &&
+            freezeBtn.getBoundingClientRect().bottom <= vh
+        );
+        const auditHeading = document.getElementById('evidence-heading');
+        const auditInFold = Boolean(
+          auditHeading &&
+            auditHeading.getBoundingClientRect().top >= 0 &&
+            auditHeading.getBoundingClientRect().bottom <= vh
+        );
+        return { allActionsInFold, freezeInFold, auditInFold };
+      });
+      expect(foldCheck.allActionsInFold).toBe(true);
+      expect(foldCheck.freezeInFold).toBe(true);
+      expect(foldCheck.auditInFold).toBe(true);
+    }
+
+    // Continue interactions at 1280x720
     await page.setViewportSize({ width: 1280, height: 720 });
-    await page.goto('/');
-
-    // Topology & key controls visible without scrolling
-    const topology = page.getByTestId('network-topology');
-    await expect(topology).toBeVisible();
-    await expect(page.getByTestId('agent-card-steward-prime')).toBeVisible();
-    await expect(page.getByTestId('agent-card-analyst-nova')).toBeVisible();
-    await expect(page.getByTestId('agent-card-analyst-vega')).toBeVisible();
-    await expect(page.getByTestId('agent-card-auditor-veritas')).toBeVisible();
-    await expect(page.getByTestId('agent-card-analyst-mirage')).toBeVisible();
-
-    const controlsInFold = await page.evaluate(() => {
-      const btn = Array.from(document.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('Run verified report')
-      );
-      const topo = document.querySelector('[data-testid="network-topology"]');
-      const feed = document.querySelector('[data-testid="evidence-timeline"]');
-      if (!btn || !topo || !feed) return false;
-      const bRect = btn.getBoundingClientRect();
-      const tRect = topo.getBoundingClientRect();
-      const fRect = feed.getBoundingClientRect();
-      return bRect.bottom <= window.innerHeight && tRect.top < window.innerHeight && fRect.top < window.innerHeight;
-    });
-    expect(controlsInFold).toBe(true);
 
     // Clicking an agent opens contextual Agent Inspector; Escape closes it
     await page.getByRole('button', { name: 'Inspect Analyst Nova' }).click();
@@ -174,16 +205,41 @@ test.describe('TrustMesh end-to-end judge walkthrough', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('agent-inspector')).toHaveCount(0);
 
-    // Run Bad work and verify distinct BAD WORK BLOCKED + Recovered badges and Jump to event
+    // Run Bad work: Mirage auto-reveals, compact outcome strip is visible ABOVE THE FOLD with distinct blocked + recovered verdicts
     await page.getByRole('button', { name: 'Bad work' }).click();
-    await expect(page.getByTestId('scenario-result-card')).toContainText('BAD WORK BLOCKED');
+    const strip = page.getByTestId('run-outcome-strip');
+    await expect(strip).toBeVisible();
+    await expect(strip).toContainText('Bad work blocked');
+    await expect(strip).toContainText('Recovered');
+    await expect(strip).toContainText('$120.00');
+    await expect(strip).toContainText('$105.00');
+    await expect(page.getByTestId('agent-card-analyst-mirage')).toBeVisible();
+
+    const stripInFold = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="run-outcome-strip"]');
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return r.top >= 0 && r.bottom <= window.innerHeight;
+    });
+    expect(stripInFold).toBe(true);
+
+    // Detailed ResultCard below also separates Bad work blocked and Recovered cleanly
+    await expect(page.getByTestId('scenario-result-card')).toContainText('Bad work blocked');
     await expect(page.getByTestId('scenario-result-card')).toContainText('Recovered');
 
-    // Audit feed filters work & Jump to event expands targeted row
+    // Freezing Analyst Nova after a verified recovery converts Nova's edges to historical (not active verified traffic)
+    await page.getByRole('button', { name: 'Freeze Analyst Nova' }).click();
+    await expect(page.getByTestId('historical-frozen-note')).toContainText(
+      'Previously verified handoff — agent currently frozen.'
+    );
+    await expect(
+      page.locator('g[data-edge-endpoints="steward-prime->analyst-nova"][data-edge-state="historical"]')
+    ).toHaveCount(1);
+
+    // Audit feed filters work & View evidence / Jump to event targets the matching event
     await page.getByRole('button', { name: 'Trust', exact: true }).click();
     await expect(page.getByTestId('evidence-timeline')).toContainText('Reputation reduced');
-    const jumpBtn = page.getByTestId('scenario-result-card').getByRole('button', { name: /Jump to event #/ });
-    await jumpBtn.click();
+    await strip.getByRole('button', { name: 'View evidence' }).click();
     await expect(page.locator('.audit-row.is-targeted')).toBeVisible();
 
     // Workbench tabs switch cleanly without losing form state

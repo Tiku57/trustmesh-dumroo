@@ -539,8 +539,9 @@ body {
 
 .panel-title-wrap {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
   min-inline-size: 0;
 }
 
@@ -635,6 +636,92 @@ body {
 }
 
 /* ============================================================
+   COMPACT ABOVE-THE-FOLD RUN OUTCOME STRIP (~56-72px desktop)
+   ============================================================ */
+.outcome-strip {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-block-size: 54px;
+  padding: 9px 14px;
+  border-radius: var(--radius-node);
+  border: 1px solid var(--border-default);
+  background: var(--bg-panel);
+  animation: panel-enter var(--dur-panel) var(--ease-standard);
+}
+
+.outcome-strip.tone-verified {
+  border-color: var(--verified-border);
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.08), var(--bg-panel) 55%);
+}
+
+.outcome-strip.tone-danger {
+  border-color: var(--danger-border);
+  background: linear-gradient(90deg, rgba(244, 63, 94, 0.09), var(--bg-panel) 55%);
+}
+
+.outcome-strip.tone-warning {
+  border-color: var(--warning-border);
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.08), var(--bg-panel) 55%);
+}
+
+.outcome-strip.is-critical,
+.outcome-panel.is-critical {
+  border-color: var(--danger);
+  box-shadow: inset 0 0 0 1px rgba(251, 113, 133, 0.25);
+}
+
+.outcome-strip-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  min-inline-size: 0;
+  flex: 1 1 auto;
+}
+
+.outcome-strip-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.strip-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.strip-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.strip-chip-verified {
+  border-color: var(--verified-border);
+  background: var(--verified-bg);
+  color: var(--verified);
+}
+
+.strip-fact {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+/* ============================================================
    HERO FEATURE: LIVE TRUST TOPOLOGY
    ============================================================ */
 .topology-panel {
@@ -665,8 +752,8 @@ body {
   position: relative;
   z-index: 2;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.04fr) minmax(0, 1fr);
-  gap: 14px 20px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 12px 38px;
   align-items: center;
 }
 
@@ -692,10 +779,10 @@ body {
   border-radius: var(--radius-node);
   border: 1px solid var(--border-default);
   background: var(--bg-surface);
-  padding: 11px 12px;
+  padding: 9px 11px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   transition: border-color var(--dur-hover) var(--ease-standard),
     background-color var(--dur-hover) var(--ease-standard),
     transform var(--dur-hover) var(--ease-standard);
@@ -927,6 +1014,27 @@ body {
 
 .legend-line.rejected {
   background: var(--danger);
+}
+
+.legend-line.historical {
+  background: repeating-linear-gradient(
+    90deg,
+    rgba(161, 161, 170, 0.65) 0 4px,
+    transparent 4px 8px
+  );
+}
+
+.historical-edge-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-block-start: 10px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px dashed var(--border-default);
+  background: var(--bg-surface);
+  font-size: 11.5px;
+  color: var(--text-muted);
 }
 
 /* ============================================================
@@ -1431,8 +1539,8 @@ details.disclosure > .disclosure-body {
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 9px 10px;
+  gap: 2px;
+  padding: 7px 10px;
   border-radius: var(--radius-btn);
 }
 
@@ -1728,6 +1836,9 @@ details.disclosure > .disclosure-body {
   .outcome-summary-row {
     grid-template-columns: 1fr;
     gap: 2px;
+  }
+  .outcome-strip {
+    flex-wrap: wrap;
   }
 }
 

@@ -20,9 +20,11 @@ import { EvidenceTimeline } from './components/EvidenceTimeline.js';
 import { NetworkTopology } from './components/NetworkTopology.js';
 import { NextHireReplayPanel } from './components/NextHireReplay.js';
 import { ResultCard } from './components/ResultCard.js';
+import { RunOutcomeStrip } from './components/RunOutcomeStrip.js';
 import { ToastRegion, type ToastMessage } from './components/ToastRegion.js';
 import { WorkflowPanel } from './components/WorkflowPanel.js';
 import { WorkspaceSkeleton } from './components/WorkspaceSkeleton.js';
+import { presentActiveRun } from './lib/scenarioPresentation.js';
 
 function TrustMeshMark() {
   return (
@@ -228,12 +230,9 @@ export function App() {
       const outcome = res.workspace.activeRun?.status ?? 'running';
       const msg = `Server confirmed scenario "${scenarioType}": status is ${outcome}.`;
       setStatusMessage(msg);
-      if (outcome === 'paused') {
-        pushToast('neutral', `Paused at checkpoint: ${res.workspace.activeRun?.pausedAtStage ?? 'handoff'}`);
-      } else if (outcome === 'verified') {
-        pushToast('verified', scenarioType === 'bad_work' ? 'Bad work blocked & recovered.' : 'Verified report confirmed.');
-      } else if (outcome === 'rejected') {
-        pushToast('danger', 'Attack rejected by server verification.');
+      const verdict = presentActiveRun(res.workspace.activeRun, res.workspace.events);
+      if (outcome !== 'running') {
+        pushToast(verdict.toastTone, verdict.toastText);
       }
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to start scenario.');
@@ -469,10 +468,27 @@ export function App() {
             </div>
           )}
 
+          {activeRun && workspace && (
+            <RunOutcomeStrip
+              run={activeRun}
+              events={workspace.events}
+              onViewEvidence={(eventId) => {
+                if (eventId !== null) {
+                  setHighlightedEventId(eventId);
+                } else {
+                  document
+                    .getElementById('result-card-section')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                }
+              }}
+            />
+          )}
+
           {workspace && (
             <NetworkTopology
               agents={workspace.agents}
               activeRun={activeRun}
+              events={workspace.events}
               inspectedAgentId={inspectedAgentId}
               busyAction={busyAction}
               onInspectAgent={handleInspectAgent}
@@ -483,6 +499,8 @@ export function App() {
           {activeRun?.resultCard && (
             <ResultCard
               card={activeRun.resultCard}
+              activeRun={activeRun}
+              events={workspace?.events}
               busy={busyAction !== null}
               onJumpToEvent={(id) => setHighlightedEventId(id)}
               onRunAgain={() => void handleRunScenario(activeRun.scenarioType)}
