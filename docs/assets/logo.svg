@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none" role="img" aria-label="TrustMesh Logo">
+  <defs>
+    <linearGradient id="tm-bg" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141418" />
+      <stop offset="100%" stop-color="#09090B" />
+    </linearGradient>
+    <linearGradient id="tm-shield" x1="64" y1="18" x2="64" y2="110" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.38" />
+      <stop offset="55%" stop-color="#10B981" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0.10" />
+    </linearGradient>
+    <linearGradient id="tm-edge-cyan" x1="34" y1="42" x2="94" y2="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#34D399" />
+    </linearGradient>
+    <radialGradient id="tm-core-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- Crisp dark container with subtle border (legible on GitHub Light & Dark modes) -->
+  <rect x="2" y="2" width="124" height="124" rx="28" fill="url(#tm-bg)" stroke="#27272A" stroke-width="2" />
+
+  <!-- Subtle radial aura behind verification junction -->
+  <circle cx="64" cy="63" r="34" fill="url(#tm-core-glow)" />
+
+  <!-- Subtle hexagonal shield perimeter -->
+  <path
+    d="M64 20L100 39V72C100 91.5 84.5 103.5 64 110C43.5 103.5 28 91.5 28 72V39L64 20Z"
+    fill="#0E1014"
+    fill-opacity="0.72"
+    stroke="url(#tm-shield)"
+    stroke-width="2"
+    stroke-linejoin="round"
+  />
+
+  <!-- Outer mesh triangle linking the 3 autonomous agent nodes -->
+  <path
+    d="M40 48L88 48L64 92Z"
+    stroke="#3F3F46"
+    stroke-width="1.75"
+    stroke-dasharray="3.5 3.5"
+    stroke-linejoin="round"
+  />
+
+  <!-- Verified cryptographic edges from the 3 nodes to central verification junction -->
+  <path
+    d="M40 48L64 62M88 48L64 62M64 92L64 62"
+    stroke="url(#tm-edge-cyan)"
+    stroke-width="2.75"
+    stroke-linecap="round"
+  />
+
+  <!-- Node 1: Steward (top-left) -->
+  <circle cx="40" cy="48" r="8.5" fill="#09090B" stroke="#38BDF8" stroke-width="2.25" />
+  <circle cx="40" cy="48" r="3" fill="#E0F2FE" />
+
+  <!-- Node 2: Analyst (top-right) -->
+  <circle cx="88" cy="48" r="8.5" fill="#09090B" stroke="#FAFAFA" stroke-width="2.25" />
+  <circle cx="88" cy="48" r="3" fill="#FAFAFA" />
+
+  <!-- Node 3: Auditor (bottom) -->
+  <circle cx="64" cy="92" r="8.5" fill="#09090B" stroke="#34D399" stroke-width="2.25" />
+  <circle cx="64" cy="92" r="3" fill="#D1FAE5" />
+
+  <!-- Central Cryptographic Verification Junction -->
+  <circle cx="64" cy="62" r="13.5" fill="#06281E" stroke="#10B981" stroke-width="2.5" />
+  <path
+    d="M58.5 62.2L62.2 66L70 57.8"
+    stroke="#34D399"
+    stroke-width="2.6"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

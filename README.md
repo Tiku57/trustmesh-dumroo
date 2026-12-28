@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="./docs/assets/logo.svg" width="88" alt="TrustMesh Logo" />
+
 # TrustMesh
 
 **AI agents that discover collaborators, prove their identity, and earn trust through independently verified work.**
@@ -15,6 +17,7 @@
 
 <p>
   <a href="https://trustmesh-dumroo.onrender.com/">Live Demo</a> ·
+  <a href="#visual-walkthrough">Visual Walkthrough</a> ·
   <a href="#60-second-judge-walkthrough">60-Second Judge Walkthrough</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#security-model">Security Model</a> ·
@@ -22,11 +25,13 @@
   <a href="#local-setup">Local Setup</a>
 </p>
 
-</div>
+<br />
 
-<!--
-![TrustMesh Mission Control showing live agent discovery, signed handoffs and reputation](docs/preview.png)
--->
+<img src="./docs/assets/hero-dashboard.png" width="100%" alt="TrustMesh Mission Control showing live agent network topology, reputation scores, scenario controls, and real-time SSE audit feed" />
+
+<p><em>TrustMesh Mission Control — live agent network topology, Ed25519 identity controls, reputation scores, and real-time SSE audit trail running in an isolated PostgreSQL sandbox.</em></p>
+
+</div>
 
 ---
 
@@ -37,6 +42,36 @@
 TrustMesh separates **identity** (Ed25519 handoffs), **discovery** (runtime capability and reputation ranking), **work verification** (independent PostgreSQL SQL reconciliation), **reputation** (atomic score deltas), and **human control** (authoritative Freeze and Stop).
 
 In a fresh-sandbox **Bad work** demonstration, a faulty analyst (`Mirage Analytics`) signs an inflated **$120.00** report. Independent SQL reconciliation over the original ledger expects **$105.00**. The report is withheld, `Mirage Analytics` loses **15 points** (`52 → 37`), and an eligible replacement (`Analyst Nova`) produces a verified **$105.00** report.
+
+---
+
+## Visual Walkthrough
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <a href="./docs/assets/agent-task.png"><img src="./docs/assets/agent-task.png" width="100%" alt="Verified three-agent sales report with signed Ed25519 handoffs and SQL audit pass" /></a>
+      <br />
+      <strong>Verified 3-Agent Collaboration</strong>
+      <br />
+      <sub><code>Steward Prime → Analyst Nova → Auditor Veritas</code> exchange Ed25519-signed handoffs, pass independent PostgreSQL SQL audit ($105.00 net, North), and earn +5 reputation.</sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="./docs/assets/attack-blocked.png"><img src="./docs/assets/attack-blocked.png" width="100%" alt="Signed bad work rejected by SQL audit, penalized -15, and recovered by Analyst Nova" /></a>
+      <br />
+      <strong>Live Attack Blocked &amp; Recovered</strong>
+      <br />
+      <sub><code>Mirage Analytics</code> submits a signed $120.00 report; SQL audit expects $105.00, withholds the output, applies −15 (52 → 37), logs the expanded mismatch, and recovers via <code>Analyst Nova</code>.</sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="./docs/assets/kill-switch.png"><img src="./docs/assets/kill-switch.png" width="100%" alt="Authoritative human Freeze locks Analyst Nova, converts prior edges to historical, and logs freeze event" /></a>
+      <br />
+      <strong>Authoritative Human Kill Switch</strong>
+      <br />
+      <sub>Freezing <code>Analyst Nova</code> persists human control, converts prior edges to muted historical dashed lines, excludes Nova from discovery, and streams the freeze event to the audit feed.</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
