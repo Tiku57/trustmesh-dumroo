@@ -289,7 +289,7 @@ DATABASE_URL=postgresql://localhost:5432/trustmesh npm run test:e2e
 E2E_BASE_URL=https://trustmesh-dumroo.onrender.com npm run test:e2e
 ```
 
-**Verified totals (`9d4fa1b`):** **75/75** Vitest tests (`57` unit + `18` isolated PostgreSQL integration) and **5/5** Playwright E2E flows passing locally, in [GitHub Actions CI](./.github/workflows/ci.yml), and against live Render production.
+**Verified totals:** **80/80** Vitest tests (`62` unit across 8 files + `18` isolated PostgreSQL integration) and **9/9** local Playwright E2E flows (**6/6** remote production-safe flows in `trustmesh.spec.ts` plus **3** local-only delayed-harness Stop/Freeze regression flows in `pendingKillSwitch.spec.ts`) passing locally, in [GitHub Actions CI](./.github/workflows/ci.yml), and against live Render production.
 
 ---
 
@@ -349,16 +349,16 @@ trustmesh/
 │   │   └── verifier/auditorSql.ts                # Independent PostgreSQL SQL CTE reconciliation
 │   └── client/
 │       ├── App.tsx, api.ts, index.html, main.tsx, styles.css
-│       ├── lib/{eventPresentation.ts,scenarioPresentation.ts,topology.ts}
+│       ├── lib/{eventPresentation.ts,scenarioPresentation.ts,topology.ts,workspaceSync.ts}
 │       └── components/
 │           ├── ActionBar.tsx, RunOutcomeStrip.tsx, NetworkTopology.tsx
 │           ├── AgentNode.tsx, AgentInspector.tsx, AgentRoster.tsx
 │           ├── ResultCard.tsx, NextHireReplay.tsx, WorkflowPanel.tsx
 │           └── EvidenceTimeline.tsx, StatusBadge.tsx, ToastRegion.tsx, WorkspaceSkeleton.tsx
 └── tests/
-    ├── unit/                                     # 7 pure unit suites (57 tests)
+    ├── unit/                                     # 8 pure unit suites (62 tests)
     ├── integration/trustmesh.integration.test.ts # Isolated PostgreSQL suite (18 tests)
-    └── e2e/trustmesh.spec.ts                     # Playwright browser suite (5 flows)
+    └── e2e/                                      # Playwright browser suites (6 remote + 3 local delayed-harness flows)
 ```
 
 </details>
